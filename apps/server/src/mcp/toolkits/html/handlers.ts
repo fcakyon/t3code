@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { loadCaller } from "../../threadAccess.ts";
@@ -23,7 +24,8 @@ const toFailure = (error: { readonly _tag: string; readonly message: string }) =
   });
 
 // The server reads the file for the caller, so only a thread that reads files without asking may
-// pass a path; a supervised thread passes the HTML its provider already let it read.
+// pass a path; a supervised thread passes the HTML its provider already let it read. Auto counts
+// only where the provider lists Auto, since one that lists no modes can fall back to asking unseen.
 const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
@@ -37,11 +39,18 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
       message: "Pass exactly one of html or path.",
     });
   }
-  const { limits } = yield* loadCaller();
-  if (limits.runtimeMode !== "full-access") {
+  const { scope, limits } = yield* loadCaller();
+  const mayPassPath =
+    limits.runtimeMode === "full-access" ||
+    (limits.runtimeMode === "auto" &&
+      (yield* (yield* ProviderRegistry.ProviderRegistry).getProviders)
+        .find((provider) => provider.instanceId === scope.thread?.providerInstanceId)
+        ?.supportedRuntimeModes?.includes("auto") === true);
+  if (!mayPassPath) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "Pass html instead of path: only full-access threads may pass a path.",
+      message:
+        "Pass html instead of path: only Full access threads, and Auto threads whose provider reports Auto support, may pass a path.",
     });
   }
   return { path: input.path } satisfies HtmlRender.HtmlRenderSource;

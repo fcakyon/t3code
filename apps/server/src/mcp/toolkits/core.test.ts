@@ -22,6 +22,7 @@ import {
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import * as DateTime from "effect/DateTime";
@@ -347,7 +348,44 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
   });
 });
 
-const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
+// Antigravity lists Auto, Kiro does not, and Codex is absent from the registry, so only the
+// Antigravity Auto thread and the Full access thread may pass a path.
+const pathThreads = new Map([
+  [threadId, { runtimeMode: "approval-required", provider: "codex", path: false }],
+  [
+    ThreadId.make("mcp-core-antigravity-auto-thread"),
+    { runtimeMode: "auto", provider: "antigravity", path: true },
+  ],
+  [
+    ThreadId.make("mcp-core-kiro-auto-thread"),
+    { runtimeMode: "auto", provider: "kiro", path: false },
+  ],
+  [
+    ThreadId.make("mcp-core-codex-auto-thread"),
+    { runtimeMode: "auto", provider: "codex", path: false },
+  ],
+  [
+    ThreadId.make("mcp-core-full-access-thread"),
+    { runtimeMode: "full-access", provider: "codex", path: true },
+  ],
+] as const);
+const registeredProvider = (
+  id: string,
+  supportedRuntimeModes: ServerProvider["supportedRuntimeModes"],
+): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(id),
+  driver: ProviderDriverKind.make(id),
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-29T00:00:00.000Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+  supportedRuntimeModes,
+});
 
 it.effect("returns an HTML render reference that Codex and Claude tool rows both carry", () =>
   Effect.gen(function* () {
@@ -369,7 +407,8 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
-    // Only a full-access thread may have the server read a file for it.
+    // Only a Full access thread, or an Auto thread on a provider listing Auto, may have the server
+    // read a file for it.
     const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
       server
         .callTool({
@@ -385,10 +424,14 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
           // html_preview reports failures as plain text, html_render as a declared failure.
           Effect.map((result) => (result.isError ? JSON.stringify(result.content) : undefined)),
         );
-    const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
     for (const name of ["html_preview", "html_render"]) {
-      expect(yield* byPath(name, scope), name).toContain("only full-access threads");
-      expect(yield* byPath(name, fullAccess), name).toContain("not a readable HTML document");
+      for (const [threadId, thread] of pathThreads) {
+        const providerInstanceId = ProviderInstanceId.make(thread.provider);
+        const caller = { ...scope, thread: { ...scope.thread!, threadId, providerInstanceId } };
+        expect(yield* byPath(name, caller), `${name} ${threadId}`).toContain(
+          thread.path ? "not a readable HTML document" : "may pass a path",
+        );
+      }
     }
   }).pipe(
     Effect.provide(
@@ -404,6 +447,14 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         ),
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([
+              registeredProvider("antigravity", ["approval-required", "auto", "full-access"]),
+              registeredProvider("kiro", ["approval-required", "full-access"]),
+            ]),
+          }),
+        ),
+        Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: (id) =>
               Effect.succeed({
@@ -411,8 +462,11 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
                 deletedAt: null,
                 archivedAt: null,
                 activeRunId: RunId.make("mcp-core-run"),
-                providerInstanceId: ProviderInstanceId.make("codex"),
-                runtimeMode: id === fullAccessThreadId ? "full-access" : "approval-required",
+                // html_render checks the caller is live, so the shell's provider must match.
+                providerInstanceId: ProviderInstanceId.make(
+                  pathThreads.get(id)?.provider ?? "codex",
+                ),
+                runtimeMode: pathThreads.get(id)?.runtimeMode ?? "approval-required",
                 interactionMode: "default",
               } as OrchestrationV2ThreadShell),
           }),
