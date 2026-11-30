@@ -152,7 +152,7 @@ import {
   isDelegatedAppThread,
 } from "@t3tools/contracts";
 
-import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatch } from "diff";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure note filter.
 import * as NodeCrypto from "node:crypto";
 import * as Cause from "effect/Cause";
@@ -4616,16 +4616,18 @@ function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
           newHeader: undefined,
           hunks: result.structuredPatch,
         };
-  return patch.hunks.length === 0
-    ? ""
-    : formatPatch(
-        {
-          ...patch,
-          oldFileName: quoteGitPatchPath(patch.oldFileName),
-          newFileName: quoteGitPatchPath(patch.newFileName),
-        },
-        FILE_HEADERS_ONLY,
-      );
+  return patch.hunks.length === 0 ? "" : formatQuotedClaudePatch(patch);
+}
+
+function formatQuotedClaudePatch(patch: StructuredPatch): string {
+  return formatPatch(
+    {
+      ...patch,
+      oldFileName: quoteGitPatchPath(patch.oldFileName),
+      newFileName: quoteGitPatchPath(patch.newFileName),
+    },
+    FILE_HEADERS_ONLY,
+  );
 }
 
 function claudePatchText(
@@ -4635,7 +4637,7 @@ function claudePatchText(
   newText: string,
 ): string | undefined {
   const patch = structuredPatch(oldPath, newPath, oldText, newText);
-  return patch.hunks.length === 0 ? undefined : formatPatch(patch, FILE_HEADERS_ONLY);
+  return patch.hunks.length === 0 ? undefined : formatQuotedClaudePatch(patch);
 }
 
 function claudeMultiEditPatches(

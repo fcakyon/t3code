@@ -6247,6 +6247,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         },
       },
       {
+        name: "Edit with tab in path",
+        toolName: "Edit",
+        toolInput: {
+          file_path: "/workspace/name\tpart.txt",
+          old_string: "before",
+          new_string: "after",
+        },
+        assertPrompt: (prompt: string) => {
+          assert.include(prompt, '--- "/workspace/name\\tpart.txt"');
+          assert.include(prompt, '+++ "/workspace/name\\tpart.txt"');
+        },
+      },
+      {
         name: "MultiEdit",
         toolName: "MultiEdit",
         toolInput: {
