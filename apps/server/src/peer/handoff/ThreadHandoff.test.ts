@@ -50,6 +50,7 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import * as UsageLimitSources from "../../usage/UsageLimitSources.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
@@ -205,6 +206,7 @@ const layerOrchestration = (
 };
 
 const unusedServices = Layer.mergeAll(
+  Layer.mock(UsageLimitSources.UsageLimitSources)({ current: Effect.succeed([]) }),
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({ list: () => Effect.succeed([]) }),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -890,7 +892,9 @@ it.live(
         expect(yield* handoffState).toBe(null);
         expect(
           yield* Effect.flip(a.handoff.cancel({ threadId, turnItemId: declined })),
-        ).toMatchObject({ reason: "refused" });
+        ).toMatchObject({
+          reason: "refused",
+        });
         yield* askToMove;
         yield* askToMove;
         expect((yield* cards).map((card) => card.status)).toEqual([
