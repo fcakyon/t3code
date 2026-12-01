@@ -227,8 +227,6 @@ const safely =
     }
   };
 
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-
 const decodeInvokeRecord = safely((payload): InvokeRecord | undefined => {
   const invoke = message(payload, STEP_INVOKE_SUBAGENT);
   if (invoke === undefined) return undefined;
@@ -263,11 +261,6 @@ const payloadOf = (row: unknown) =>
   row.step_payload instanceof Uint8Array
     ? row.step_payload
     : undefined;
-
-const rowNumber = (row: unknown, key: string): number =>
-  row !== null && typeof row === "object" && key in row
-    ? Number(row[key as keyof typeof row] ?? 0)
-    : 0;
 
 interface BatchLaunch {
   readonly title: string | null;
@@ -927,12 +920,13 @@ export function transcriptToSubagentEntries(
 }
 
 // The runtime records each tool argument value as JSON text.
+const decodeArgument = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const toolArguments = (args: unknown) =>
   Predicate.isObject(args)
     ? Object.fromEntries(
         Object.entries(args).map(([key, value]) => [
           key,
-          typeof value === "string" ? Option.getOrElse(decodeJson(value), () => value) : value,
+          typeof value === "string" ? Option.getOrElse(decodeArgument(value), () => value) : value,
         ]),
       )
     : (args ?? {});
@@ -1040,16 +1034,6 @@ async function sessionDatabasePath(profileRoot: string, rootSessionId: string) {
   )?.path;
 }
 
-async function resolveSessionDatabase(
-  profileDirectory: string,
-  rootSessionId: string,
-): Promise<{ readonly profileRoot: string; readonly databasePath: string } | undefined> {
-  const profileRoot = await antigravityProfileRoot(profileDirectory);
-  if (profileRoot === undefined) return undefined;
-  const databasePath = await sessionDatabasePath(profileRoot, rootSessionId);
-  return databasePath === undefined ? undefined : { profileRoot, databasePath };
-}
-
 async function readChildTranscript(
   profileRoot: string,
   child: InvokeRecord["children"][number],
@@ -1096,13 +1080,7 @@ async function resolveAntigravityInvokeRecord(
       children: [{ conversationId: input.childSessionId }],
     };
   }
-  const databasePath = (
-    await antigravityManagedPath(
-      profileRoot,
-      ["antigravity-acp", "conversations", `${input.rootSessionId}.db`],
-      "file",
-    )
-  )?.path;
+  const databasePath = await sessionDatabasePath(profileRoot, input.rootSessionId);
   if (databasePath === undefined) return undefined;
   const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
   try {
@@ -1241,9 +1219,11 @@ const readCommandTasks = Effect.fn("AntigravityCommandTaskTracker.readNative")(f
 ) {
   return yield* Effect.tryPromise({
     try: async () => {
-      const resolved = await resolveSessionDatabase(profileDirectory, rootSessionId);
-      if (resolved === undefined) return undefined;
-      const database = new NodeSqlite.DatabaseSync(resolved.databasePath, { readOnly: true });
+      const profileRoot = await antigravityProfileRoot(profileDirectory);
+      if (profileRoot === undefined) return undefined;
+      const databasePath = await sessionDatabasePath(profileRoot, rootSessionId);
+      if (databasePath === undefined) return undefined;
+      const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
       try {
         database.exec("PRAGMA busy_timeout = 100");
         const tasks: Array<NonNullable<ReturnType<typeof decodeCommandTask>>> = [];
@@ -1251,7 +1231,7 @@ const readCommandTasks = Effect.fn("AntigravityCommandTaskTracker.readNative")(f
         let rows = 0;
         for (const row of database
           .prepare(
-            "SELECT length(step_payload) AS size, CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload FROM steps WHERE step_type IN (?, ?) AND status = ? AND step_format = 0 ORDER BY idx DESC LIMIT ?",
+            "SELECT CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload FROM steps WHERE step_type IN (?, ?) AND status = ? AND step_format = 0 ORDER BY idx DESC LIMIT ?",
           )
           .iterate(
             MAX_STEP_BYTES,
@@ -1260,11 +1240,11 @@ const readCommandTasks = Effect.fn("AntigravityCommandTaskTracker.readNative")(f
             RUNNING_STEP_STATUS,
             MAX_INVOKE_ROWS + 1,
           )) {
-          bytes += rowNumber(row, "size");
-          rows += 1;
-          if (rows > MAX_INVOKE_ROWS || bytes > MAX_SCAN_BYTES) return undefined;
           const payload = payloadOf(row);
           if (payload === undefined) return undefined;
+          bytes += payload.byteLength;
+          rows += 1;
+          if (rows > MAX_INVOKE_ROWS || bytes > MAX_SCAN_BYTES) return undefined;
           const task = decodeCommandTask(payload);
           if (task !== undefined && task.taskId.startsWith(`${rootSessionId}/task-`))
             tasks.push(task);
@@ -1586,7 +1566,9 @@ async function findDetachedInvokeRecord(
     const isSwarm = call?.name === "swarm";
     const argumentsJson = call?.argumentsJson;
     const parsedArgs =
-      argumentsJson === undefined ? undefined : Option.getOrUndefined(decodeJson(argumentsJson));
+      argumentsJson === undefined
+        ? undefined
+        : Option.getOrUndefined(decodeArgument(argumentsJson));
     const argLaunches = antigravitySubagentLaunches(parsedArgs);
     const descriptorLabel = swarmRoleLabel(subagent.subagentDescriptor?.role);
     const matchedLaunch =
