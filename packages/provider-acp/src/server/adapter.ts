@@ -138,7 +138,9 @@ import {
 } from "./clientTerminals.ts";
 import {
   ACP_EMPTY_OPTION_VALUE,
+  ACP_LITERAL_EMPTY_OPTION_VALUE,
   ACP_SESSION_MODE_OPTION_ID,
+  choiceId as acpChoiceId,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
@@ -923,15 +925,10 @@ function resolveAcpSubagentParentModelSelection(input: {
     ) {
       continue;
     }
-    if (option.type === "select") {
-      const value = option.currentValue.trim();
-      if (!value) continue;
-      liveOptions.push({ id: option.id, value });
-      seenOptionIds.add(option.id);
-    } else if (option.type === "boolean") {
-      liveOptions.push({ id: option.id, value: option.currentValue });
-      seenOptionIds.add(option.id);
-    }
+    const value = option.type === "select" ? acpChoiceId(option.currentValue) : option.currentValue;
+    if (value === undefined) continue;
+    liveOptions.push({ id: option.id, value });
+    seenOptionIds.add(option.id);
   }
   const mergedOptions = [
     ...(input.requestedSelection.options ?? []).filter((option) => !seenOptionIds.has(option.id)),
@@ -9692,7 +9689,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return [
                 selection.value === ACP_EMPTY_OPTION_VALUE
                   ? { ...selection, value: "" }
-                  : selection,
+                  : selection.value === ACP_LITERAL_EMPTY_OPTION_VALUE
+                    ? { ...selection, value: ACP_EMPTY_OPTION_VALUE }
+                    : selection,
               ];
             },
           );
