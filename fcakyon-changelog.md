@@ -11,7 +11,6 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 - fix: Advertise `openWorldHint: true` on the MCP tool-call proxy because its target can contact external services.
 - fix: Show the provider’s action summary and expandable command and working directory in Antigravity shell approvals on web and mobile, including ID-only requests ([command extraction PR #39070](https://github.com/pingdotgg/t3code/pull/39070)).
 - fix: Allow read-only Antigravity requests without prompting in Auto ([pingdotgg/t3code#40127](https://github.com/pingdotgg/t3code/issues/40127))
-- fix: Keep a one-click Settings action beside the Antigravity version for newer managed releases, including when provider update checks are off ([`53de663bb1`](https://github.com/fcakyon/t3code/commit/53de663bb1))
 - fix: Resolve and propagate Antigravity subagent model selection (inherited parent model, encoded ACP option values, and tier overrides) ([`3d2bb2a109`](https://github.com/fcakyon/t3code/commit/3d2bb2a109))
 - fix: Track running Antigravity background commands from the session log in Thread Details ([`e8a84f972e`](https://github.com/fcakyon/t3code/commit/e8a84f972e), [`f58a00e58b`](https://github.com/fcakyon/t3code/commit/f58a00e58b))
 - fix: Cancel orphaned `RUNNING` Antigravity session log steps before reopening ([`05953666b3`](https://github.com/fcakyon/t3code/commit/05953666b3))

@@ -120,7 +120,7 @@ const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
 
 /**
  * The managed runtime can only move to the release the installation offers, so any other
- * version is behind it.
+ * version is behind it, the same rule as the setup section's update button.
  */
 function antigravityMaintenanceCapabilities(
   state: ProviderInstallState | undefined,

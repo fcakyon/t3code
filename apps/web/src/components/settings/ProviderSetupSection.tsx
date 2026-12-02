@@ -7,47 +7,49 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  ANTIGRAVITY_AUTH_METHODS,
+  type AntigravityAuthMethod,
   type EnvironmentId,
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
-import { ArrowUpCircleIcon, Trash2Icon } from "lucide-react";
-import { compareSemverVersions } from "@t3tools/shared/semver";
+import { Trash2Icon } from "lucide-react";
 
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
-import { Spinner } from "../ui/spinner";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ProviderSetupSectionProps {
-  readonly compact?: boolean | undefined;
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly instanceId: ProviderInstanceId;
   readonly provider: ServerProvider | undefined;
   readonly binaryPath?: string | undefined;
+  readonly authMethod?: AntigravityAuthMethod | undefined;
   readonly enabled: boolean;
   readonly readOnly: boolean;
   readonly onEnable: () => void;
 }
 
+export function readAntigravityAuthMethod(config: unknown): AntigravityAuthMethod {
+  const value =
+    config !== null && typeof config === "object" && "authMethod" in config
+      ? config.authMethod
+      : undefined;
+  return (
+    ANTIGRAVITY_AUTH_METHODS.find((method) => method.value === value)?.value ?? "oauth-personal"
+  );
+}
+
 export function ProviderSetupSection(props: ProviderSetupSectionProps) {
   const gt = useGT();
-  if (props.compact) {
-    return props.enabled &&
-      !props.readOnly &&
-      !props.binaryPath?.trim() &&
-      props.provider?.setup?.canInstall ? (
-      <ProviderSetupActions {...props} provider={props.provider} />
-    ) : null;
-  }
   return (
     <section
       aria-label={gt`Antigravity setup`}
@@ -85,6 +87,7 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
           instanceId={props.instanceId}
           provider={props.provider}
           binaryPath={props.binaryPath}
+          authMethod={props.authMethod ?? "oauth-personal"}
           enabled={props.enabled}
         />
       )}
@@ -99,12 +102,12 @@ function ProviderSetupActions({
   provider,
   enabled,
   binaryPath,
-  compact,
 }: Pick<
   ProviderSetupSectionProps,
-  "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath" | "compact"
+  "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath"
 > & {
   readonly provider: ServerProvider;
+  readonly authMethod: AntigravityAuthMethod;
 }) {
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
@@ -131,14 +134,31 @@ function ProviderSetupActions({
     installation?.phase === "downloading" ||
     installation?.phase === "extracting" ||
     installation?.phase === "verifying";
-  const updateVersion =
-    installation?.installedVersion &&
-    installation.version &&
-    compareSemverVersions(installation.installedVersion, installation.version) < 0
-      ? installation.version
-      : null;
+  const usesCustomBinary = Boolean(binaryPath?.trim());
+  const installed =
+    provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
+  const installationStatusMessage =
+    installation === null
+      ? gt`Checking the Antigravity runtime.`
+      : installation?.phase === "downloading"
+        ? installation.totalBytes === null
+          ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
+          : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
+        : installation?.phase === "extracting"
+          ? gt`Extracting Antigravity.`
+          : installation?.phase === "verifying"
+            ? gt`Checking the downloaded runtime.`
+            : installed
+              ? gt`Installed.`
+              : usesCustomBinary
+                ? enabled
+                  ? gt`The configured Antigravity runtime is unavailable.`
+                  : gt`The configured Antigravity runtime has not been checked.`
+                : installation?.totalBytes
+                  ? gt`${{ size: Math.ceil(installation.totalBytes / 1_000_000) }} MB download.`
+                  : gt`Not installed.`;
 
   async function runCommand<A, E>(
     label: string,
@@ -178,54 +198,6 @@ function ProviderSetupActions({
       await runCommand(gt`Removing runtime`, () => removeInstall(target));
     }
   }
-
-  if (compact) {
-    if (updateVersion === null) return null;
-    const label = installActive
-      ? gt`Updating Antigravity`
-      : gt`Update Antigravity to v${{ version: updateVersion }}`;
-    return (
-      <SharedTooltipTrigger
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            className="pointer-events-auto relative shrink-0"
-            aria-label={label}
-            disabled={actionsDisabled || authActive || installActive}
-            onClick={() => void runCommand(gt`Starting installation`, () => startInstall(target))}
-          >
-            {installActive ? <Spinner tone="muted" size="sm" /> : <ArrowUpCircleIcon />}
-          </Button>
-        }
-        label={error ?? label}
-      />
-    );
-  }
-
-  const usesCustomBinary = Boolean(binaryPath?.trim());
-  const installed =
-    provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
-  const installationStatusMessage =
-    installation === null
-      ? gt`Checking the Antigravity runtime.`
-      : installation?.phase === "downloading"
-        ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
-          : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
-        : installation?.phase === "extracting"
-          ? gt`Extracting Antigravity.`
-          : installation?.phase === "verifying"
-            ? gt`Checking the downloaded runtime.`
-            : installed
-              ? gt`Installed.`
-              : usesCustomBinary
-                ? enabled
-                  ? gt`The configured Antigravity runtime is unavailable.`
-                  : gt`The configured Antigravity runtime has not been checked.`
-                : installation?.totalBytes
-                  ? gt`${{ size: Math.ceil(installation.totalBytes / 1_000_000) }} MB download.`
-                  : gt`Not installed.`;
 
   return (
     <div className="divide-y divide-border/50">
@@ -309,7 +281,8 @@ function ProviderSetupActions({
                     }
                   >
                     {installation?.installedVersion
-                      ? updateVersion
+                      ? installation.version &&
+                        installation.version !== installation.installedVersion
                         ? gt`Update Antigravity`
                         : gt`Reinstall Antigravity`
                       : installation?.phase === "failed" || installation?.phase === "cancelled"
