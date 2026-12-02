@@ -84,7 +84,7 @@ import {
   AntigravityProbeIncompatibility,
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
-import { readAntigravityUsageLimits } from "../antigravityUsageLimits.ts";
+import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -346,8 +346,6 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
-      // A session holds its executable until it exits. The few seconds of a usage read need no lease.
-      locate: typeof installation.acquire = installation.acquire,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -364,7 +362,7 @@ export const AntigravityDriver: ProviderDriver<
         });
       }
       // Thread variables affect the child environment, while health and startup select the same provider executable.
-      const executable = yield* locate(settings.binaryPath, processEnvironment).pipe(
+      const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
         Effect.mapError(
           (cause) =>
             new ProviderSetupError({
@@ -671,7 +669,11 @@ export const AntigravityDriver: ProviderDriver<
     const authFlow: AntigravityAuth = yield* makeAntigravityAuth({
       instanceId,
       makeRuntime: makeDisposableRuntime,
-      onAuthenticated: publishCatalog,
+      // A new sign-in may be another account; drop any in-flight quota read first.
+      onAuthenticated: (started, runtime) =>
+        Effect.suspend(() => provider.onSignedIn).pipe(
+          Effect.andThen(publishCatalog(started, runtime)),
+        ),
       onSignedOut: Effect.suspend(() => provider.onSignedOut),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
@@ -748,6 +750,16 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const usage = yield* makeAntigravityUsageProbe({
+      profileDirectory,
+      authMethod: auth.authMethod,
+      environment: processEnvironment,
+      executable: installation.acquire(settings.binaryPath, processEnvironment),
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
@@ -777,22 +789,8 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
-      // API keys carry no subscription quota, and agy refuses `/usage` for them.
-      ...(auth.authMethod === "oauth-personal"
-        ? {
-            probeUsage: readAntigravityUsageLimits({
-              signInFile: path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-              prepareSpawn: (home) =>
-                prepareSpawn(home, processEnvironment, installation.resolve).pipe(
-                  Effect.map(({ spawn }) => spawn),
-                ),
-            }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            ),
-          }
-        : {}),
+      probeUsage: usage.probe,
+      clearUsage: usage.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>

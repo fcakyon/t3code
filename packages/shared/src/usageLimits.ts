@@ -49,6 +49,7 @@ export function exhaustedUsageWindow(
       return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
     }
     case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
       const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
       return exhausted.find((window) => {
         const pool = window.id.match(/^(gemini|3p)-/)?.[1];

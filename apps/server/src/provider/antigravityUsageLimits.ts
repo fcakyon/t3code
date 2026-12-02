@@ -1,15 +1,11 @@
 import {
   TrimmedNonEmptyString,
+  type AntigravitySettings,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  clampPercent,
-  makeUnavailableUsageLimits,
-  makeUsageLimits,
-} from "@t3tools/provider-core/server/usageLimits";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -18,124 +14,224 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-// agy 1.5.18 waits 60 seconds for a new sign-in whatever `--print-timeout` says, so only the hard
-// timeout ends the wait on a sign-in Google no longer accepts.
-const PRINT_TIMEOUT_SECONDS = 10;
-const HARD_TIMEOUT_MS = 20_000;
-const WINDOW_MINS: Record<string, number> = { "5h": 300, weekly: 10_080 };
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import {
+  clampPercent,
+  makeUnavailableUsageLimits,
+  makeUsageLimits,
+} from "@t3tools/provider-core/server/usageLimits";
 
-const decodeUsageOutput = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      command: Schema.Struct({
-        data: Schema.Struct({
-          groups: Schema.Array(
-            Schema.Struct({
-              name: Schema.String,
-              buckets: Schema.Array(
-                Schema.Struct({
-                  id: Schema.String,
-                  window: Schema.String,
-                  remaining_fraction: Schema.Number,
-                  reset_time: Schema.optional(Schema.String),
-                }),
-              ),
-            }),
-          ),
+import {
+  antigravityUsageEnvironment,
+  resolveAntigravityCaBundle,
+} from "./antigravityAuthSupport.ts";
+import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
+
+/** The first release with `agy usage`. */
+const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
+
+const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
+
+const UsageBucket = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.String),
+  window: Schema.optional(Schema.String),
+  remaining_fraction: Schema.optional(Schema.Number),
+  reset_time: Schema.optional(Schema.String),
+});
+
+const UsageOutput = Schema.Struct({
+  status: Schema.String,
+  command: Schema.Struct({
+    name: Schema.Literal("usage"),
+    data: Schema.Struct({
+      groups: Schema.Array(
+        Schema.Struct({
+          name: Schema.optional(Schema.String),
+          buckets: Schema.optional(Schema.Array(UsageBucket)),
         }),
-      }),
+      ),
     }),
-  ),
-);
+  }),
+});
+const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
 
-// `/usage` names no account, so the email agy saves beside its tokens is what lets clients count
-// one account signed in on several servers once. The tokens themselves are never used.
-const decodeSignIn = Schema.decodeUnknownEffect(
+const decodeSignIn = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(TrimmedNonEmptyString) })),
 );
 
-/** Windows from the JSON that `agy -p /usage --output-format json` prints. */
-export const antigravityUsageWindows = Effect.fn("antigravityUsageWindows")(function* (
-  stdout: string,
-) {
-  const output = yield* decodeUsageOutput(stdout);
-  return output.command.data.groups.flatMap((group) =>
-    group.buckets.map((bucket): ServerProviderUsageWindow => {
-      const family = bucket.id.startsWith("gemini-")
-        ? "Gemini"
-        : bucket.id.startsWith("3p-")
-          ? "Claude & GPT (shared)"
-          : group.name;
-      const windowDurationMins = WINDOW_MINS[bucket.window];
-      // A full bucket reports the epoch or a reset that rolls forward with every read.
-      const reset =
-        bucket.remaining_fraction < 1 && bucket.reset_time
-          ? DateTime.make(bucket.reset_time)
-          : Option.none();
-      return {
-        id: bucket.id,
-        label: `${family} · ${bucket.window === "weekly" ? "Weekly" : bucket.window === "5h" ? "5-hour" : bucket.window}`,
-        kind: bucket.window === "weekly" ? "weekly" : bucket.window === "5h" ? "session" : "other",
-        usedPercent: clampPercent((1 - bucket.remaining_fraction) * 100),
-        ...(Option.isSome(reset) ? { resetsAt: DateTime.formatIso(reset.value) } : {}),
-        ...(windowDurationMins === undefined ? {} : { windowDurationMins }),
-      };
-    }),
-  );
-});
+const WINDOWS: Record<
+  string,
+  { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
+> = {
+  "5h": { kind: "session", label: "5-hour", mins: 5 * 60 },
+  weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
+};
 
-/**
- * Read limits from the official CLI: `/usage` in print mode answers without a model turn.
- * Print mode ignores GEMINI_HOME and reads the login in `~/.gemini/antigravity-cli`, so a
- * throwaway home linking only this instance's sign-in file makes agy answer for its account.
- */
-export const readAntigravityUsageLimits = Effect.fn("readAntigravityUsageLimits")(function* <
-  E,
->(input: {
-  readonly signInFile: string;
-  readonly prepareSpawn: (
-    home: string,
-  ) => Effect.Effect<Pick<AcpSessionRuntime.AcpSpawnInput, "command" | "env">, E, Scope.Scope>;
+/** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
+function antigravityUsageOutputToLimits(
+  stdout: string,
+  checkedAt: string,
+): ServerProviderUsageLimits {
+  const decoded = decodeUsageOutput(stdout.trim());
+  if (Option.isNone(decoded) || decoded.value.status !== "SUCCESS") {
+    return makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "probeFailed",
+      message: FAILED_MESSAGE,
+    });
+  }
+  const windows: ServerProviderUsageWindow[] = [];
+  for (const group of decoded.value.command.data.groups) {
+    for (const bucket of group.buckets ?? []) {
+      const fraction = bucket.remaining_fraction;
+      if (fraction === undefined || !Number.isFinite(fraction)) continue;
+      const window = WINDOWS[bucket.window ?? ""];
+      const reset = DateTime.make(bucket.reset_time ?? "");
+      // An untouched bucket reports the Unix epoch: its window has not started.
+      const resetsAt =
+        fraction < 1 && Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
+          ? DateTime.formatIso(reset.value)
+          : undefined;
+      windows.push({
+        id: bucket.id,
+        kind: window?.kind ?? "other",
+        label: `${group.name?.trim() || "Antigravity"} · ${window?.label ?? (bucket.name?.trim() || "Quota")}`,
+        usedPercent: clampPercent((1 - fraction) * 100),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(window ? { windowDurationMins: window.mins } : {}),
+      });
+    }
+  }
+  return windows.length > 0
+    ? makeUsageLimits({ checkedAt, windows })
+    : makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: "Antigravity did not return usable quota information.",
+      });
+}
+
+export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
+  readonly profileDirectory: string;
+  readonly authMethod: AntigravitySettings["authMethod"];
+  readonly environment: NodeJS.ProcessEnv;
+  /** The executable sessions use, held for the duration of the read. */
+  readonly executable: Effect.Effect<
+    { readonly executablePath: string; readonly version: string | null },
+    AntigravityInstallationError,
+    Scope.Scope
+  >;
 }) {
-  const fileSystem = yield* FileSystem.FileSystem;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  // Without a sign-in agy only waits for one, so it is not asked.
-  const signIn = yield* fileSystem.readFileString(input.signInFile).pipe(Effect.option);
-  if (Option.isNone(signIn)) return undefined;
-  const email = yield* decodeSignIn(signIn.value).pipe(
-    Effect.map((decoded) => decoded.id_token_email),
-    Effect.orElseSucceed(() => undefined),
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const caBundlePath = yield* resolveAntigravityCaBundle(
+    yield* HostProcess.Platform,
+    input.environment,
   );
-  const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  return yield* Effect.gen(function* () {
-    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-antigravity-usage-" });
-    const cliDirectory = path.join(home, ".gemini", "antigravity-cli");
-    yield* fileSystem.makeDirectory(cliDirectory, { recursive: true });
-    yield* fileSystem.symlink(
-      input.signInFile,
-      path.join(cliDirectory, path.basename(input.signInFile)),
+  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const usageHome = path.join(input.profileDirectory, "usage-home");
+  const usageTokenPath = path.join(
+    usageHome,
+    ".gemini",
+    "antigravity-cli",
+    "antigravity-oauth-token",
+  );
+
+  const readLimits = Effect.fn("AntigravityUsageProbe.readLimits")(function* (checkedAt: string) {
+    const executable = yield* input.executable;
+    // PATH launchers have no known version. Print mode also works before the usage subcommand.
+    const args =
+      executable.version === null ||
+      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
+        ? ["-p", "/usage", "--output-format", "json", "--print-timeout", "10s"]
+        : ["usage", "--json"];
+    const child = yield* spawner.spawn(
+      ChildProcess.make(executable.executablePath, args, {
+        cwd: usageHome,
+        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
+        extendEnv: false,
+        shell: false,
+        stdin: "ignore",
+      }),
     );
-    const spawn = yield* input.prepareSpawn(home);
-    return yield* spawnAndCollect(
-      spawn.command,
-      ChildProcess.make(
-        spawn.command,
-        ["-p", "/usage", "--output-format", "json", "--print-timeout", `${PRINT_TIMEOUT_SECONDS}s`],
-        {
-          cwd: home,
-          env: { ...spawn.env, HOME: home, USERPROFILE: home },
-          extendEnv: false,
-          stdin: "ignore",
-        },
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [
+        collectUint8StreamText({ stream: child.stdout, maxBytes: 256 * 1024 }),
+        collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
+        child.exitCode,
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (/please sign in/i.test(stderr.text)) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: SIGN_IN_MESSAGE,
+      });
+    }
+    return yield* Effect.logWarning("Antigravity usage read failed.", {
+      exitCode: Number(exitCode),
+    }).pipe(
+      Effect.as(
+        makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
       ),
     );
-  }).pipe(
-    Effect.scoped,
-    Effect.timeout(HARD_TIMEOUT_MS),
-    Effect.flatMap((result) => antigravityUsageWindows(result.stdout)),
-    Effect.map((windows): ServerProviderUsageLimits => makeUsageLimits({ checkedAt, windows })),
-    Effect.orElseSucceed(() => makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })),
-    Effect.map((usageLimits) => ({ usageLimits, email })),
-  );
+  });
+
+  const probe = Effect.gen(function* () {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    // API-key and Agent Platform sign-ins have no account quota.
+    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
+      return { usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }) };
+    }
+    const token = yield* fs
+      .readFileString(tokenPath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    if (token === undefined) {
+      yield* fs.remove(usageTokenPath, { force: true });
+      return {
+        usageLimits: makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: SIGN_IN_MESSAGE,
+        }),
+      };
+    }
+    // Copy each time so the read follows the instance's current sign-in, not an older account.
+    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
+    yield* fs.writeFileString(usageTokenPath, token, { mode: 0o600 });
+    yield* fs.chmod(usageTokenPath, 0o600);
+    const signIn = decodeSignIn(token);
+    const email = Option.isSome(signIn) ? signIn.value.id_token_email : undefined;
+    const usageLimits = yield* readLimits(checkedAt).pipe(
+      Effect.scoped,
+      Effect.timeout("30 seconds"),
+      Effect.orElseSucceed(() =>
+        makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
+      ),
+    );
+    return { usageLimits, email };
+  });
+
+  return {
+    probe: probe.pipe(
+      Effect.catch(() =>
+        Effect.map(DateTime.now, (now) => ({
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt: DateTime.formatIso(now),
+            reason: "probeFailed",
+            message: FAILED_MESSAGE,
+          }),
+        })),
+      ),
+    ),
+    // Sign-out removes the copied credential with the instance's own.
+    clear: fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
+  };
 });

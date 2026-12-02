@@ -197,7 +197,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     agent: boolean;
     handle: ChildProcessSpawner.ChildProcessHandle;
   }> = [];
-  const usageReads: typeof launches = [];
 
   const installState = yield* SubscriptionRef.make(options.installState ?? noManagedRuntime);
   const updateChecked = yield* Deferred.make<void>();
@@ -262,7 +261,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         const value = environment[name];
         return Redacted.isRedacted(value) ? Redacted.value(value) : value;
       };
-      (command.args[0] === "-p" ? usageReads : launches).push({
+      launches.push({
         command: command.command,
         args: command.args.map(String),
         cwd: command.options.cwd,
@@ -293,7 +292,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
       { name: "PATH", value: instancePath },
-      // Keep the developer's ~/.gemini skills and plugins out of the profile.
       { name: "HOME", value: path.join(root, "home") },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
@@ -319,7 +317,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     );
   });
   const assertClosed = Effect.gen(function* () {
-    for (const launch of [...launches, ...usageReads]) {
+    for (const launch of launches) {
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
       if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
@@ -344,7 +342,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     acquisitions,
     releases,
     launches,
-    usageReads,
     readRequests,
     assertClosed,
   };
@@ -436,19 +433,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
-        const signIn = h.path.join(h.profileDirectory, "antigravity-acp");
-        yield* h.fs.makeDirectory(signIn, { recursive: true });
-        yield* h.fs.writeFileString(
-          h.path.join(signIn, "antigravity-oauth-token"),
-          '{"id_token_email":"user@example.com"}',
-        );
         yield* h.refresh();
-        yield* h.instance.snapshot.refresh;
         const snapshot = yield* h.instance.snapshot.getSnapshot;
         expect(snapshot.status).toBe("ready");
         expect(snapshot.auth.status).toBe("authenticated");
-        // The email is the only identity shared by servers signed in to one account.
-        expect(snapshot.auth.email).toBe("user@example.com");
         expect(snapshot.models.map((model) => model.slug)).toEqual([
           "gemini-test-low",
           "gemini-test-high",
@@ -457,11 +445,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.models.every((model) => model.isLegacy !== true)).toBe(true);
         expect(snapshot.slashCommands.map((command) => command.name)).toEqual(["plan", "logout"]);
         expect(snapshot.supportsTextGeneration).toBe(true);
-        // Limits come from the official CLI's own `/usage` answer.
-        expect(snapshot.usageLimits?.windows.map((window) => window.id)).toEqual(["gemini-weekly"]);
-        expect(h.usageReads[0]?.args.slice(0, 2)).toEqual(["-p", "/usage"]);
-        // Print mode reads its login from HOME, so the read gets a home holding only this sign-in.
-        expect(h.usageReads[0]?.environment.HOME).toBe(h.usageReads[0]?.cwd);
         h.controls.selected = h.second;
         yield* h.refresh();
 
@@ -703,7 +686,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
             }),
           ).pipe(Effect.flip);
-          const target = agentVersion === "1.4.5" ? ">=1.5.12 <2" : "1.5.1 or newer";
+          const target = agentVersion === "1.4.5" ? ">=1.5.22 <2" : "1.5.1 or newer";
           const message = `Antigravity ${agentVersion} ${expected}. Update the Antigravity executable at ${old.executablePath} to ${target}, then retry.`;
           expect(knownProviderFailureMessage(error)).toBe(message);
           expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);

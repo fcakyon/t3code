@@ -1,22 +1,17 @@
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
-import { expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { antigravityUsageWindows } from "./antigravityUsageLimits.ts";
+import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
-// The shape `agy -p /usage --output-format json` printed on agy 1.5.18.
-const bucket = (id: string, window: string, remaining_fraction: number, reset_time: string) => ({
-  id,
-  name: "Limit Remaining",
-  window,
-  remaining_fraction,
-  reset_time,
-});
-const output = JSON.stringify({
+// Recorded from `agy usage --json` 1.5.22 (descriptions trimmed).
+const USAGE_OUTPUT = {
   conversation_id: "",
   status: "SUCCESS",
-  num_turns: 0,
+  response: "",
   command: {
     name: "usage",
     data: {
@@ -24,88 +19,164 @@ const output = JSON.stringify({
         {
           name: "Gemini Models",
           buckets: [
-            bucket("gemini-weekly", "weekly", 0, "2026-12-03T08:37:33Z"),
-            bucket("gemini-5h", "5h", 0.25, "2026-11-26T13:37:33Z"),
+            {
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0.4327886402606964,
+              reset_time: "2026-12-08T06:54:52Z",
+            },
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remaining_fraction: 0,
+              reset_time: "2026-12-02T20:37:12Z",
+            },
           ],
         },
         {
           name: "Claude and GPT models",
           buckets: [
-            bucket("3p-weekly", "weekly", 1, "1970-01-01T00:00:00Z"),
-            bucket("3p-5h", "5h", 1, "2026-11-26T19:29:13Z"),
+            {
+              id: "3p-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remaining_fraction: 1,
+              reset_time: "2026-12-03T08:00:00Z",
+            },
           ],
         },
       ],
     },
   },
+};
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+const probeWith = Effect.fn("probeWith")(function* (input: {
+  readonly script: string;
+  readonly version?: string | null;
+  readonly signedIn?: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
+  const profileDirectory = path.join(root, "profile");
+  if (input.signedIn !== false) {
+    yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
+      '{"id_token_email":"account@example.com"}',
+    );
+  }
+  const executablePath = path.join(root, "agy");
+  yield* fs.writeFileString(executablePath, `#!/bin/sh\n${input.script}\n`);
+  yield* fs.chmod(executablePath, 0o755);
+  const usage = yield* makeAntigravityUsageProbe({
+    profileDirectory,
+    authMethod: "oauth-personal",
+    environment: { PATH: "/usr/bin:/bin" },
+    executable: Effect.succeed({
+      executablePath,
+      version: input.version === undefined ? "1.5.22" : input.version,
+    }),
+  });
+  return yield* usage.probe;
 });
 
-it.effect("reads agy /usage buckets as limit windows and blocks only the spent model family", () =>
-  Effect.gen(function* () {
-    const windows = yield* antigravityUsageWindows(output);
-    expect(windows).toEqual([
-      {
-        id: "gemini-weekly",
-        label: "Gemini · Weekly",
-        kind: "weekly",
-        usedPercent: 100,
-        resetsAt: "2026-12-03T08:37:33.000Z",
-        windowDurationMins: 10_080,
-      },
-      {
-        id: "gemini-5h",
-        label: "Gemini · 5-hour",
-        kind: "session",
-        usedPercent: 75,
-        resetsAt: "2026-11-26T13:37:33.000Z",
-        windowDurationMins: 300,
-      },
-      // A full bucket has nothing to restore, so its epoch or rolling reset is dropped.
-      {
-        id: "3p-weekly",
-        label: "Claude & GPT (shared) · Weekly",
-        kind: "weekly",
-        usedPercent: 0,
-        windowDurationMins: 10_080,
-      },
-      {
-        id: "3p-5h",
-        label: "Claude & GPT (shared) · 5-hour",
-        kind: "session",
-        usedPercent: 0,
-        windowDurationMins: 300,
-      },
-    ]);
-
-    const exhausted = (model: string) =>
-      exhaustedUsageWindow(
-        {
-          driver: ProviderDriverKind.make("antigravity"),
-          instanceId: ProviderInstanceId.make("antigravity"),
-          enabled: true,
-          installed: true,
-          version: null,
-          status: "ready",
-          auth: { status: "authenticated" },
-          checkedAt: "2026-11-26T10:00:00.000Z",
-          models: [],
-          slashCommands: [],
-          skills: [],
-          usageLimits: { checkedAt: "2026-11-26T10:00:00.000Z", windows },
-        },
-        Date.parse("2026-11-26T10:00:00.000Z"),
-        model,
-      )?.id;
-    expect(exhausted("gemini-4-argon")).toBe("gemini-weekly");
-    expect(exhausted("claude-opus-5-5")).toBeUndefined();
-  }),
-);
-
-it.effect("rejects output that is not a usage answer", () =>
-  Effect.gen(function* () {
-    const exit = yield* Effect.exit(
-      antigravityUsageWindows('{"status":"ERROR","error":"authentication failed or timed out"}'),
+// The fake agy is a POSIX shell script.
+describe("Antigravity usage limits", () => {
+  it.layer(NodeServices.layer)((it) => {
+    it.effect("reads `agy usage --json` with the instance's sign-in", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const result = yield* probeWith({
+          script: [
+            `[ "$1 $2" = "usage --json" ] || exit 9`,
+            `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = '{"id_token_email":"account@example.com"}' ] || exit 8`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(result).toMatchObject({ email: "account@example.com" });
+        const limits = result.usageLimits;
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toEqual([
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT models · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+            usedPercent: 100,
+            resetsAt: "2026-12-02T20:37:12.000Z",
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini Models · Weekly",
+            usedPercent: expect.closeTo(56.72, 2),
+            resetsAt: "2026-12-08T06:54:52.000Z",
+            windowDurationMins: 10080,
+          },
+        ]);
+      }).pipe(Effect.scoped),
     );
-    expect(exit._tag).toBe("Failure");
-  }),
-);
+
+    it.effect.each(["1.5.18", null])("uses print mode for launcher version %s", (version) =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const { usageLimits } = yield* probeWith({
+          version,
+          script: [
+            `[ "$1 $2" = "-p /usage" ] || exit 9`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(usageLimits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      {
+        name: "a signed-out CLI",
+        script: "echo 'Error: Please sign in to view account usage.' >&2; exit 1",
+        expected: { reason: "unsupported", message: expect.stringContaining("Sign in") },
+      },
+      {
+        name: "a failed read",
+        script: "echo 'Error: network unreachable' >&2; exit 1",
+        expected: { reason: "probeFailed" },
+      },
+      {
+        name: "an unexpected payload",
+        script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{}}}'`,
+        expected: { reason: "probeFailed" },
+      },
+    ])("reports $name as unavailable", ({ script, expected }) =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const { usageLimits: limits } = yield* probeWith({ script });
+        expect(limits.windows).toEqual([]);
+        expect(limits.unavailable).toMatchObject(expected);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("asks for sign-in without running agy when the instance has no token", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const { usageLimits: limits } = yield* probeWith({ script: "exit 9", signedIn: false });
+        expect(limits.unavailable).toEqual({
+          reason: "unsupported",
+          message: "Sign in with Google to see Antigravity limits.",
+        });
+      }).pipe(Effect.scoped),
+    );
+  });
+});
