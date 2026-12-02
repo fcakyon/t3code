@@ -67,13 +67,13 @@ export function BackgroundWorkDetails(props: {
   const kindLabel = (kind: string) => {
     switch (kind) {
       case "subagent":
-        return gt("subagent", { $context: "kind of background work" });
+        return gt({ context: "kind of background work" })`subagent`;
       case "command":
-        return gt("command", { $context: "kind of background work" });
+        return gt({ context: "kind of background work" })`command`;
       case "monitor":
-        return gt("monitor", { $context: "kind of background work" });
+        return gt({ context: "kind of background work" })`monitor`;
       case "background_task":
-        return gt("background task", { $context: "kind of background work" });
+        return gt({ context: "kind of background work" })`background task`;
       default:
         return kind.replaceAll("_", " ");
     }
@@ -108,7 +108,7 @@ export function BackgroundWorkDetails(props: {
                 description && description !== command?.trim()
                   ? description
                   : command
-                    ? gt("Command", { $context: "title of a background shell command" })
+                    ? gt({ context: "title of a background shell command" })`Command`
                     : kindLabel(task.kind);
               const itemId =
                 task.itemId ?? (item?.type === "command_execution" ? item.id : undefined);
@@ -123,8 +123,8 @@ export function BackgroundWorkDetails(props: {
                     <h3 className="font-medium">{title}</h3>
                     <span className="shrink-0 text-xs text-muted-foreground">
                       {backgroundWorkHoldsCompletion([task])
-                        ? gt("Waiting", { $context: "status of background work" })
-                        : gt("Running", { $context: "status of background work" })}
+                        ? gt({ context: "status of background work" })`Waiting`
+                        : gt({ context: "status of background work" })`Running`}
                     </span>
                   </div>
                   {command ? (
@@ -186,7 +186,7 @@ export function ThreadBackgroundTasksPanel(props: {
   return (
     <ThreadDetailsSection
       headingId="thread-details-background-tasks-heading"
-      title={gt("Background tasks")}
+      title={gt`Background tasks`}
       actions={
         <BackgroundWorkDetails
           {...props}
@@ -207,7 +207,7 @@ export function ThreadBackgroundTasksPanel(props: {
               </span>
             </span>
             <span className="shrink-0 text-2xs text-muted-foreground">
-              {gt("Running", { $context: "status of background work" })}
+              {gt({ context: "status of background work" })`Running`}
             </span>
           </li>
         ))}

@@ -1218,23 +1218,26 @@ export function normalizeAntigravityToolCall(
   if (wholeFilePatches !== undefined) data.meta = meta;
   if (kind === "edit") {
     const content = Array.isArray(data.content) ? data.content : [];
-    // Full-access edits report only a path; without a hunk the checkpoint diff is the review.
-    data.content = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
-      ? withAntigravityEditPatches(
-          content,
-          data,
-          toolCall.status === "pending" ? readPreEditFile : undefined,
-          wholeFilePatches,
-        )
-      : [
-          ...content,
-          announcedEditDiff(
-            data,
-            toolCall.status === "inProgress" || toolCall.status === "pending"
-              ? readPreEditFile
-              : undefined,
-          ),
-        ];
+    // The previous frame may carry a proposed diff that would hide the failure message.
+    data.content =
+      toolCall.status === "failed"
+        ? content.filter((entry) => !(Predicate.isObject(entry) && entry.type === "diff"))
+        : content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
+          ? withAntigravityEditPatches(
+              content,
+              data,
+              toolCall.status === "pending" ? readPreEditFile : undefined,
+              wholeFilePatches,
+            )
+          : [
+              ...content,
+              announcedEditDiff(
+                data,
+                toolCall.status === "inProgress" || toolCall.status === "pending"
+                  ? readPreEditFile
+                  : undefined,
+              ),
+            ];
   }
   if (kind === "execute") {
     data.item = {
