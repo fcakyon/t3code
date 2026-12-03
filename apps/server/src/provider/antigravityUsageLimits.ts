@@ -32,6 +32,7 @@ import type { AntigravityInstallationError } from "./AntigravityInstallation.ts"
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
+const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
@@ -144,14 +145,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
   const readLimits = Effect.fn("AntigravityUsageProbe.readLimits")(function* (checkedAt: string) {
     const executable = yield* input.executable;
-    // PATH launchers have no known version. Print mode also works before the usage subcommand.
-    const args =
-      executable.version === null ||
+    if (
+      executable.version !== null &&
       compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
-        ? ["-p", "/usage", "--output-format", "json", "--print-timeout", "10s"]
-        : ["usage", "--json"];
+    ) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: UPDATE_MESSAGE,
+      });
+    }
     const child = yield* spawner.spawn(
-      ChildProcess.make(executable.executablePath, args, {
+      ChildProcess.make(executable.executablePath, ["usage", "--json"], {
         cwd: usageHome,
         env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
         extendEnv: false,
@@ -173,6 +178,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         checkedAt,
         reason: "unsupported",
         message: SIGN_IN_MESSAGE,
+      });
+    }
+    // A PATH or custom executable has no known version until it rejects the subcommand.
+    if (/unexpected argument "usage"/.test(stderr.text)) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: UPDATE_MESSAGE,
       });
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {

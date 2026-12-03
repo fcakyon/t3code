@@ -129,21 +129,19 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect.each(["1.5.18", null])("uses print mode for launcher version %s", (version) =>
-      Effect.gen(function* () {
-        if (yield* HostProcess.isWindows) return;
-        const { usageLimits } = yield* probeWith({
-          version,
-          script: [
-            `[ "$1 $2" = "-p /usage" ] || exit 9`,
-            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
-          ].join("\n"),
-        });
-        expect(usageLimits.windows).toHaveLength(3);
-      }).pipe(Effect.scoped),
-    );
-
     it.effect.each([
+      {
+        name: "a runtime older than 1.5.22",
+        version: "1.5.21",
+        script: "exit 9",
+        expected: { reason: "unsupported", message: expect.stringContaining("1.5.22") },
+      },
+      {
+        name: "an unversioned runtime without the subcommand",
+        version: null,
+        script: `[ "$1 $2" = "usage --json" ] || exit 9\necho 'Error: unexpected argument "usage".' >&2; exit 1`,
+        expected: { reason: "unsupported", message: expect.stringContaining("1.5.22") },
+      },
       {
         name: "a signed-out CLI",
         script: "echo 'Error: Please sign in to view account usage.' >&2; exit 1",
@@ -159,10 +157,13 @@ describe("Antigravity usage limits", () => {
         script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{}}}'`,
         expected: { reason: "probeFailed" },
       },
-    ])("reports $name as unavailable", ({ script, expected }) =>
+    ])("reports $name as unavailable", ({ script, version, expected }) =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
-        const { usageLimits: limits } = yield* probeWith({ script });
+        const { usageLimits: limits } = yield* probeWith({
+          script,
+          ...(version === undefined ? {} : { version }),
+        });
         expect(limits.windows).toEqual([]);
         expect(limits.unavailable).toMatchObject(expected);
       }).pipe(Effect.scoped),
