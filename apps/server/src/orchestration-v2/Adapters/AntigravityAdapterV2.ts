@@ -42,6 +42,7 @@ import {
   describeAntigravitySubagentLaunches,
   makeAntigravityCommandTaskTracker,
   readAntigravityChildrenAtWork,
+  readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
   readAntigravityPendingReply,
   readAntigravitySubagentTranscript,
@@ -532,6 +533,8 @@ export function makeAntigravityAcpAdapterFlavor(
               ...(childSessionIds === undefined ? {} : { childSessionIds }),
             }),
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
+          outlivingSubagentsAtWork: ({ sessionId }) =>
+            readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
           readSubagentTranscript: ({
             sessionId,
             nativeTaskId,
