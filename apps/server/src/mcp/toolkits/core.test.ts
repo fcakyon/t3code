@@ -352,12 +352,11 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
 
 // Antigravity lists Auto, Kiro does not, and Codex is absent from the registry, so only the
 // Antigravity Auto thread and the Full access thread may pass a path.
+const antigravityAutoThreadId = ThreadId.make("mcp-core-antigravity-auto-thread");
+const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
 const pathThreads = new Map([
   [threadId, { runtimeMode: "approval-required", provider: "codex", path: false }],
-  [
-    ThreadId.make("mcp-core-antigravity-auto-thread"),
-    { runtimeMode: "auto", provider: "antigravity", path: true },
-  ],
+  [antigravityAutoThreadId, { runtimeMode: "auto", provider: "antigravity", path: true }],
   [
     ThreadId.make("mcp-core-kiro-auto-thread"),
     { runtimeMode: "auto", provider: "kiro", path: false },
@@ -366,10 +365,7 @@ const pathThreads = new Map([
     ThreadId.make("mcp-core-codex-auto-thread"),
     { runtimeMode: "auto", provider: "codex", path: false },
   ],
-  [
-    ThreadId.make("mcp-core-full-access-thread"),
-    { runtimeMode: "full-access", provider: "codex", path: true },
-  ],
+  [fullAccessThreadId, { runtimeMode: "full-access", provider: "codex", path: true }],
 ] as const);
 const registeredProvider = (
   id: string,
@@ -435,6 +431,52 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         );
       }
     }
+    // Inlining a local image is a read the server does for the caller as well, however the
+    // reference is spelled.
+    const withLocalImage = (
+      name: string,
+      caller: McpInvocationContext.McpInvocationScope,
+      html: string,
+    ) =>
+      server
+        .callTool({
+          name,
+          arguments: {
+            html,
+            ...(name === "html_render" ? { title: "Revenue", height: 240 } : {}),
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.map((result) => (result.isError ? JSON.stringify(result.content) : undefined)),
+        );
+    const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
+    const antigravityAuto = {
+      ...scope,
+      thread: {
+        ...scope.thread!,
+        threadId: antigravityAutoThreadId,
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+      },
+    };
+    const localImagePages = [
+      '<img src="/t3-missing-dir/private.png">',
+      '<p title="<head>">"/t3-missing-dir/private.png"</p>',
+    ];
+    for (const name of ["html_preview", "html_render"]) {
+      for (const html of localImagePages) {
+        expect(yield* withLocalImage(name, scope, html), `${name}: ${html}`).toContain(
+          "Only full-access threads may pass a local image path",
+        );
+      }
+    }
+    expect(yield* withLocalImage("html_render", antigravityAuto, localImagePages[0]!)).toContain(
+      "Only full-access threads may pass a local image path",
+    );
+    expect(yield* withLocalImage("html_render", fullAccess, localImagePages[0]!)).toContain(
+      "could not be read: /t3-missing-dir/private.png",
+    );
   }).pipe(
     Effect.provide(
       McpHttpServer.layerHtmlToolkit.pipe(
