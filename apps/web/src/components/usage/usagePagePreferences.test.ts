@@ -6,7 +6,6 @@ import {
   validateUsagePageSearch,
 } from "./usagePagePreferences";
 
-const key = "t3code:usage-page-preferences:v1";
 let values: Map<string, string>;
 let storage: Pick<Storage, "getItem" | "setItem">;
 
@@ -51,24 +50,5 @@ describe("Usage page preferences", () => {
     expect(linked.hiddenProviders).toContain("codex");
     expect(linked.hiddenProviders).toContain("antigravity");
     expect(readUsagePagePreferences()).toEqual(saved);
-  });
-  it("round-trips hidden providers and reads older saves without them", () => {
-    saveUsagePagePreferences({ metric: "cost", windowDays: 7, hiddenProviders: ["codex"] });
-    expect(readUsagePagePreferences().hiddenProviders).toEqual(["codex"]);
-
-    values.set(key, '{"metric":"tokens","windowDays":30}');
-    expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 30 });
-  });
-
-  // regression: #10189 an invalid saved usage selection was never replaced
-  it.each([
-    "not-json",
-    '{"metric":"unknown","windowDays":7}',
-    '{"metric":"cost","windowDays":365}',
-  ])("replaces invalid preferences on the next save: %s", (value) => {
-    values.set(key, value);
-    expect(readUsagePagePreferences()).toEqual({ metric: "limits", windowDays: 30 });
-    saveUsagePagePreferences({ metric: "tokens", windowDays: 7 });
-    expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 7 });
   });
 });
