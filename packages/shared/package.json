@@ -738,6 +738,10 @@
     "./approvalPrompt": {
       "types": "./src/approvalPrompt.ts",
       "import": "./src/approvalPrompt.ts"
+    },
+    "./hostRequest": {
+      "types": "./src/hostRequest.ts",
+      "import": "./src/hostRequest.ts"
     }
   },
   "scripts": {
