@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *markdown;
 @property (nonatomic, assign) BOOL streaming;
+/** A line break inside a paragraph is drawn as one (the parser's `hardSoftBreaks`). */
+@property (nonatomic, assign) BOOL preserveSoftBreaks;
 
 /**
  * Flat StyleConfig keys (`paragraphFontSize`, `codeBlockBackgroundColor`, ...); colors as `#RRGGBB[AA]`.
@@ -39,6 +41,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)applyBlockSlotsJSON:(NSString *)json NS_SWIFT_NAME(applyBlockSlotsJSON(_:));
 
 - (CGSize)measuredSizeForWidth:(CGFloat)width NS_SWIFT_NAME(measuredSize(forWidth:));
+/** The width the text needs when laid out in `width`; `width` itself for anything but plain text. */
+- (CGFloat)contentWidthForWidth:(CGFloat)width NS_SWIFT_NAME(contentWidth(forWidth:));
 
 /**
  * Pre-parses and renders a non-streaming document on a background queue, then builds its warm

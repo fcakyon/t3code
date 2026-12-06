@@ -465,6 +465,29 @@ static const NSUInteger kT3BlockViewPoolLimit = 3;
   return config;
 }
 
+/** The document's `textLinkPattern` entry: plain text the parser links, such as a `$skill` mention. */
+- (nullable ENRMLinkRegexConfig *)textLinkRegexForLinksJSON:(NSString *)linksJSON
+{
+  // Checked on the string first: nearly every document has none, and parsed entries are not kept.
+  if (linksJSON.length == 0 || ![linksJSON containsString:@"textLinkPattern"]) {
+    return nil;
+  }
+  id entries = T3ParseJSON(linksJSON);
+  if (![entries isKindOfClass:[NSArray class]]) {
+    return nil;
+  }
+  for (id entry in (NSArray *)entries) {
+    if (![entry isKindOfClass:[NSDictionary class]]) {
+      continue;
+    }
+    NSString *pattern = T3String(entry[@"textLinkPattern"]);
+    if (pattern.length > 0) {
+      return [ENRMLinkRegexConfig cachedConfigWithPattern:pattern caseInsensitive:NO dotAll:NO];
+    }
+  }
+  return nil;
+}
+
 @end
 
 @interface T3NitroMarkdownView () <ENRMImageLayoutObserver, UITextViewDelegate, ENRMLinkContextMenuSource>
@@ -524,6 +547,9 @@ static const NSUInteger kT3BlockViewPoolLimit = 3;
 
 static void *kT3MarkdownGeometryContext = &kT3MarkdownGeometryContext;
 static CGFloat sLastMeasuredWidth = 0;
+
+/** In front of the cache key of a document rendered with its soft breaks kept. */
+static NSString *const kT3SoftBreaksKeyMarker = @"\x1E";
 
 static NSString *T3DocumentCacheKey(NSString *markdown, NSString *linksJSON)
 {
@@ -1407,6 +1433,20 @@ static void T3UpdateNestedViewports(UIView *view, ENRMVisibleArea *area, BOOL fo
   [self setNeedsRender];
 }
 
+- (void)setPreserveSoftBreaks:(BOOL)preserveSoftBreaks
+{
+  if (_preserveSoftBreaks == preserveSoftBreaks) {
+    return;
+  }
+  _preserveSoftBreaks = preserveSoftBreaks;
+  _flags.hardSoftBreaks = preserveSoftBreaks;
+  _recreateSegments = YES;
+  [self setNeedsRender];
+  if (self.onContentSizeInvalidated) {
+    self.onContentSizeInvalidated();
+  }
+}
+
 - (void)setStreaming:(BOOL)streaming
 {
   if (_streaming == streaming) {
@@ -1549,6 +1589,15 @@ static void T3UpdateNestedViewports(UIView *view, ENRMVisibleArea *area, BOOL fo
   NSString *docKey = (!_streaming && _pacedMarkdown == nil && _activeBlockSlotIds.count == 0)
                          ? T3DocumentCacheKey(sourceMarkdown, _linksJSON)
                          : nil;
+  // The same text parses differently with soft breaks kept, so it is cached apart, under a marker
+  // no other key starts with: a document that itself starts with it is not cached.
+  if (docKey != nil) {
+    if (_preserveSoftBreaks) {
+      docKey = [kT3SoftBreaksKeyMarker stringByAppendingString:docKey];
+    } else if ([docKey hasPrefix:kT3SoftBreaksKeyMarker]) {
+      docKey = nil;
+    }
+  }
 
   // Fast path 1: same document already rendered in this view.
   if (docKey != nil && !_recreateSegments && !_renderedWasStreaming &&
@@ -1604,7 +1653,7 @@ static void T3UpdateNestedViewports(UIView *view, ENRMVisibleArea *area, BOOL fo
       MarkdownASTNode *ast = [_parser parseMarkdown:renderable
                                               flags:_flags
                                               isGFM:YES
-                                          linkRegex:nil
+                                          linkRegex:[_style textLinkRegexForLinksJSON:_linksJSON]
                                 inlineCodeLinkRegex:_style.inlineCodeLinkRegex
                                  activeBlockSlotIds:_activeBlockSlotIds
                                      annotateImages:NO];
@@ -1806,6 +1855,34 @@ static void T3UpdateNestedViewports(UIView *view, ENRMVisibleArea *area, BOOL fo
   os_signpost_interval_end(log, signpost, "Markdown measure");
   CGFloat scale = UIScreen.mainScreen.scale;
   return CGSizeMake(width, ceil(height * scale) / scale);
+}
+
+- (CGFloat)contentWidthForWidth:(CGFloat)width
+{
+  [self renderIfNeeded];
+  if (_segmentViews.count == 0 || width <= 0) {
+    return width;
+  }
+  CGFloat height = [self measureSegmentsForWidth:width];
+  CGFloat widest = 0;
+  for (UIView *segment in _segmentViews) {
+    // Only text knows a width narrower than the one it was offered.
+    if (![segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
+      return width;
+    }
+    UITextView *textView = ((EnrichedMarkdownInternalText *)segment).textView;
+    CGRect used = [textView.layoutManager usedRectForTextContainer:textView.textContainer];
+    UIEdgeInsets inset = textView.textContainerInset;
+    widest = MAX(widest, CGRectGetMaxX(used) + inset.left + inset.right);
+  }
+  CGFloat scale = UIScreen.mainScreen.scale;
+  CGFloat hugged = MIN(width, ceil(widest * scale) / scale + 1);
+  // The used rect leaves out paragraph indents, so text may wrap again in the narrower width. The
+  // caller sized the view for `width`; keep that width unless the text is exactly as tall here.
+  if (hugged < width && fabs([self measureSegmentsForWidth:hugged] - height) > 0.5) {
+    return width;
+  }
+  return hugged;
 }
 
 - (void)layoutSubviews
@@ -2071,7 +2148,7 @@ static void T3RunIdleWarmStep(void)
   }
   NSString *safeLinks = linksJSON ?: @"";
   NSString *docKey = T3DocumentCacheKey(markdown, safeLinks);
-  if ([style hasWarmEntryForKey:docKey]) {
+  if ([docKey hasPrefix:kT3SoftBreaksKeyMarker] || [style hasWarmEntryForKey:docKey]) {
     return;
   }
 
@@ -2096,6 +2173,7 @@ static void T3RunIdleWarmStep(void)
     return;
   }
   ENRMLinkRegexConfig *inlineCodeLinkRegex = style.inlineCodeLinkRegex;
+  ENRMLinkRegexConfig *textLinkRegex = [style textLinkRegexForLinksJSON:safeLinks];
   NSWritingDirection layoutDirection =
       UIApplication.sharedApplication.userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
           ? NSWritingDirectionRightToLeft
@@ -2158,7 +2236,7 @@ static void T3RunIdleWarmStep(void)
         MarkdownASTNode *ast = [bgParser parseMarkdown:mdCopy
                                                  flags:bgFlags
                                                  isGFM:YES
-                                             linkRegex:nil
+                                             linkRegex:textLinkRegex
                                    inlineCodeLinkRegex:inlineCodeLinkRegex
                                     activeBlockSlotIds:nil
                                         annotateImages:NO];
