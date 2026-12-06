@@ -24,6 +24,10 @@ export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
 const SUBMODULE_CHECKOUT_TIMEOUT_MS = 120_000;
 const MAX_SUBMODULE_DEPTH = 16;
 
+const LFS_POINTER_MAX_BYTES = 1024;
+// 250 SHA-256 ids are about 16,000 characters, well under Windows' 32,767-character command line.
+const LFS_GREP_BATCH = 250;
+
 const NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
   GCM_INTERACTIVE: "never",
   GIT_ASKPASS: "",
@@ -133,11 +137,15 @@ export type HandoffGitError =
 export class HandoffGit extends Context.Service<
   HandoffGit,
   {
-    /** Packages `cwd`'s branch and working tree into a bundle in `outDir`. */
+    /**
+     * Packages `cwd`'s branch and working tree into a bundle in `outDir`. Refuses when a
+     * separate repository among `trackedFolders` has uncommitted changes the bundle leaves behind.
+     */
     readonly pack: (input: {
       readonly cwd: string;
       readonly handoffId: string;
       readonly outDir: string;
+      readonly trackedFolders?: ReadonlyArray<{ readonly path: string; readonly name: string }>;
     }) => Effect.Effect<HandoffPackage, HandoffGitError>;
     /**
      * Applies a package in `repoRoot`: a new worktree at `worktreePath` on its
@@ -687,36 +695,55 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Git LFS pointer files are under 1024 bytes (the spec's limit, and git-lfs's own cutoff), so
+  // only blobs that small are read. Grepping the whole tree reads every blob, which on a
+  // repository with large binaries costs seconds of CPU and gigabytes of memory per check.
   const requireNoLfsPointers = Effect.fn("HandoffGit.requireNoLfsPointers")(function* (
     repoRoot: string,
     tree: string,
   ) {
-    const lfs = yield* git(
+    const candidates = new Set<string>();
+    yield* streamNullRecords(
       repoRoot,
-      [
-        "grep",
-        "--quiet",
-        "--all-match",
-        "--extended-regexp",
-        "-e",
-        "^version https://(git-lfs[.]github[.]com|hawser[.]github[.]com)/spec/v1\r?$",
-        "-e",
-        "^oid sha256:[0-9a-f]{64}\r?$",
-        "-e",
-        "^size [0-9]+\r?$",
-        tree,
-        "--",
-      ],
-      { allowNonZeroExit: true },
+      ["ls-tree", "-r", "-l", "-z", "--full-tree", tree],
+      (entry) => {
+        const tab = entry.indexOf("\t");
+        if (tab === -1) return;
+        const [, type, oid, size] = entry.slice(0, tab).split(/ +/);
+        if (type === "blob" && oid !== undefined && Number(size) < LFS_POINTER_MAX_BYTES) {
+          candidates.add(oid);
+        }
+      },
     );
-    if (lfs.exitCode !== 1) {
-      return yield* new HandoffGitStepError({
-        step: "grep",
-        detail:
-          lfs.exitCode === 0
-            ? "Thread moves do not support repositories with Git LFS files."
-            : "The checkout could not be checked for Git LFS files.",
-      });
+    const blobs = [...candidates];
+    for (let start = 0; start < blobs.length; start += LFS_GREP_BATCH) {
+      const lfs = yield* git(
+        repoRoot,
+        [
+          "grep",
+          "--quiet",
+          "--all-match",
+          "--extended-regexp",
+          "-e",
+          "^version https://(git-lfs[.]github[.]com|hawser[.]github[.]com)/spec/v1\r?$",
+          "-e",
+          "^oid sha256:[0-9a-f]{64}\r?$",
+          "-e",
+          "^size [0-9]+\r?$",
+          ...blobs.slice(start, start + LFS_GREP_BATCH),
+          "--",
+        ],
+        { allowNonZeroExit: true },
+      );
+      if (lfs.exitCode !== 1) {
+        return yield* new HandoffGitStepError({
+          step: "grep",
+          detail:
+            lfs.exitCode === 0
+              ? "Thread moves do not support repositories with Git LFS files."
+              : "The checkout could not be checked for Git LFS files.",
+        });
+      }
     }
   });
 
@@ -843,6 +870,41 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const requireCleanTrackedRepository = Effect.fn("HandoffGit.requireCleanTrackedRepository")(
+    function* (folder: { readonly path: string; readonly name: string }, packedTopLevel: string) {
+      const present = yield* fileSystem
+        .exists(folder.path)
+        .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "status", cause })));
+      if (!present) return;
+      const topLevel = yield* git(folder.path, ["rev-parse", "--show-toplevel"], {
+        allowNonZeroExit: true,
+      });
+      if (topLevel.exitCode !== 0) return;
+      if (topLevel.stdout.replace(/\r?\n$/, "") === packedTopLevel) return;
+      const status = yield* git(
+        folder.path,
+        [
+          "--no-optional-locks",
+          "-c",
+          // A stash header is not a change in the working tree.
+          "status.showStash=false",
+          "status",
+          "--porcelain=v2",
+          "-z",
+          "--ignore-submodules=none",
+          "--untracked-files=normal",
+        ],
+        { env: { GIT_OPTIONAL_LOCKS: "0" }, outputMode: "truncate" },
+      );
+      if (status.stdout !== "" || status.stdoutTruncated) {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail: `Tracked repository ${folder.name} has uncommitted changes that a move would leave behind. Commit and push them there, then move again.`,
+        });
+      }
+    },
+  );
+
   const pack: HandoffGit["Service"]["pack"] = Effect.fn("HandoffGit.pack")(function* (input) {
     if (!(yield* ok(input.cwd, ["rev-parse", "--verify", "HEAD"]))) {
       return yield* new HandoffNotARepositoryError({ cwd: input.cwd });
@@ -850,6 +912,9 @@ const make = Effect.gen(function* () {
     // Resolve the repository root first so every whole-tree check covers sibling directories too.
     const topLevel = yield* outPath(input.cwd, ["rev-parse", "--show-toplevel"]);
     const tip = yield* out(topLevel, ["rev-parse", "HEAD"]);
+    for (const folder of input.trackedFolders ?? []) {
+      yield* requireCleanTrackedRepository(folder, topLevel);
+    }
     yield* requireNoLfsPointers(topLevel, tip);
     const indexGitlinks = yield* listIndexGitlinks(topLevel);
     if (indexGitlinks.unmerged.length > 0) {
@@ -1460,7 +1525,9 @@ const make = Effect.gen(function* () {
           "--no-tags",
           "--no-recurse-submodules",
           input.bundlePath,
-          `${handoffRef(input.handoffId, "snapshot")}:${fetched}`,
+          // Forced: a try cut off mid-apply (a quit or crash) leaves this ref behind, and a
+          // retry's new snapshot is not a fast-forward of it.
+          `+${handoffRef(input.handoffId, "snapshot")}:${fetched}`,
         ],
         { env: noHooksEnv },
       );
