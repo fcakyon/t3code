@@ -3,7 +3,7 @@
 Active fork-only features, fixes, and release infrastructure on `nightly` (relative to `upstream/main`):
 
 - feat: Dispatch-only nightly release builds, `fcakyon/t3code` update feeds, and unsigned macOS `.zip` update swap in `ElectronUpdater` ([`aa3e7435e4`](https://github.com/fcakyon/t3code/commit/aa3e7435e4), [`59b6cf0ff9`](https://github.com/fcakyon/t3code/commit/59b6cf0ff9), [`453db3b3ab`](https://github.com/fcakyon/t3code/commit/453db3b3ab), [`935e25e3aa`](https://github.com/fcakyon/t3code/commit/935e25e3aa))
-- fix: Use the upstream Antigravity resume preference on initial attachment to a saved session as well as runtime reactivation, avoiding history replay on startup ([pingdotgg/t3code#39930](https://github.com/pingdotgg/t3code/pull/39930)).
+- fix: Route initial attachment to a saved Antigravity session through the same resume-first choice as runtime reactivation, falling back to `session/load` when `session/resume` is not advertised instead of failing ([`18265feecd`](https://github.com/fcakyon/t3code/commit/18265feecd)). Upstream [#39930](https://github.com/pingdotgg/t3code/pull/39930) covers reactivation only.
 - fix: Place running Antigravity `edit_file` previews that use `Target` and `Replacement`, and use the completed whole-file diff for final line numbers ([pingdotgg/t3code#39073](https://github.com/pingdotgg/t3code/pull/39073)).
 - docs: Remove the root Claude configuration shim.
 - fix: Let Antigravity sessions read a linked git worktree's backing gitdir, also from subdirectories, after checking its backlink and `commondir` registration, with the `.git` file and gitdir root pinned by inode and every pointer and file read through a bounded no-follow open ([pingdotgg/t3code#39078](https://github.com/pingdotgg/t3code/pull/39078))
