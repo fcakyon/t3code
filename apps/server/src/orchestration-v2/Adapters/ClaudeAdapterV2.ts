@@ -7609,8 +7609,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const reportCliGone = Effect.suspend(() =>
           reportedStartupPhase === undefined ? reportStartupPhase(undefined) : Effect.void,
         );
-        // Only a process's first API request is startup; a reused process is already connected.
-        const requestedQueries = new WeakSet<ClaudeAgentSdkQuerySession>();
 
         const persistAttachmentBudget = Effect.fnUntraced(function* (nativeThreadId: string) {
           const resolvedNativeThreadId = resolveAdoptedNativeThreadId(nativeThreadId);
@@ -12418,14 +12416,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message.status === "requesting") ||
               (lifecycle?.state === "started" && lifecycle.uuid === context.promptUuid)
             ) {
-              if (
-                message.type === "system" &&
-                message.subtype === "status" &&
-                !requestedQueries.has(input.query)
-              ) {
-                requestedQueries.add(input.query);
-                yield* reportStartupPhase("connecting");
-              }
+              // The first request can take seconds after startup. Show normal turn activity while it runs.
+              if (reportedStartupPhase !== undefined) yield* reportStartupPhase(undefined);
               const since = yield* DateTime.now;
               context.unansweredRequestSince = since;
               const previousWatch = context.unansweredRequestWatch;
@@ -12453,7 +12445,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               context.unansweredRequestSince = undefined;
               yield* clearUnansweredRequestWatch(context);
-              if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
+              if (reportedStartupPhase !== undefined) yield* reportStartupPhase(undefined);
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -15154,8 +15146,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const resolvedTurnCwd = yield* fileSystem
             .realPath(turnInput.runtimePolicy.cwd ?? ".")
             .pipe(Effect.orElseSucceed(() => turnInput.runtimePolicy.cwd));
+          // After MCP setup, restore the launch or resume label until Claude's first message.
+          const openPhase = shouldResume ? "resume" : "launch";
           // Read right before opening so an update during startup counts too.
-          const openQueryRuntime = reportStartupPhase("launch").pipe(
+          const openQueryRuntime = reportStartupPhase(openPhase).pipe(
             Effect.andThen(readProgram),
             Effect.flatMap((program) =>
               queryRunner
@@ -15164,11 +15158,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
                   ...(turnInput.resume ? { resume: true } : {}),
-                  onStartupPhase: reportStartupPhase,
+                  onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })
                 .pipe(
                   Effect.map((querySession) => ({ program, querySession })),
-                  Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
+                  Effect.ensuring(Effect.suspend(() => reportStartupPhase(openPhase))),
                 ),
             ),
           );

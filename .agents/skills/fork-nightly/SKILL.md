@@ -37,7 +37,7 @@ The T3 Code maintenance task on akyon-server runs this every 6 hours from `/home
 
 ## Runtime
 
-- [Background service](../../../docs/user/background-service.md) covers `t3 update` and `t3 service install`. Keep `~/.local/bin/t3` as the standard runtime symlink so the updater can repoint it.
+- [Background service](../../../docs/user/background-service.md) covers `t3 update` and `t3 service install`. Keep `~/.local/bin/t3` as the launcher managed by `t3 install` and `t3 update`.
 - Installed runtime directories are release artifacts. Never overwrite their executables with a local build or select versions through a custom `current.json` launcher. Local builds inherit the checkout's package version, which can differ from the release directory and stop the service at startup.
 - After an update, verify `t3 --version`, `t3 service status`, HTTP on port 3773, and a saved client connection before reporting success. Do not edit service state by hand.
 
