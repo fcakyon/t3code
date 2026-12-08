@@ -1295,6 +1295,27 @@ describe("antigravity approval normalization and presentation", () => {
         sessionId: "session-1",
         options: [],
         toolCall: {
+          toolCallId: "mcp-pascal-unwrapped",
+          kind: "execute",
+          title: "MCP Tool tool_call",
+          rawInput: {
+            ServerName: "t3-code",
+            ToolName: "tool_call",
+            Arguments: { Name: "t3_thread_read", Arguments: { limit: 5 } },
+          },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "t3-code",
+      prompt: 't3-code.t3_thread_read\n{\n  "limit": 5\n}',
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
           toolCallId: "mcp-malformed-proxy",
           kind: "execute",
           title: "MCP Tool tool_call",

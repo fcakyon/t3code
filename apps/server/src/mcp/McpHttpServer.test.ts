@@ -2120,7 +2120,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       // Dynamic deferred mode (Copilot): omits inputSchema and adds matches to tools/list.
       expect(
         (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
-      ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
+      ).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
 
       // Proxy deferred mode (Antigravity): returns inputSchema, skips disabled tools and list_changed, keeps fixed list.
@@ -2178,6 +2180,16 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         (yield* proxying.call("tool_call", { name: "schedule_task", arguments: {} })).result
           ?.structuredContent,
       ).toEqual({ ok: true });
+      expect(
+        (yield* proxying.call("tool_call", { Name: "schedule_task", Arguments: {} })).result
+          ?.structuredContent,
+      ).toEqual({ ok: true });
+      const emptyLowercaseName = yield* proxying.call("tool_call", {
+        name: "",
+        Name: "schedule_task",
+        Arguments: {},
+      });
+      expect(emptyLowercaseName.error?.message).toContain("name is required.");
       // Core tools such as delegate_task also work through tool_call if the agent evicts them.
       expect(
         (yield* proxying.call("tool_call", { name: "delegate_task", arguments: {} })).result

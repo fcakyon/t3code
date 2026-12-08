@@ -35,9 +35,9 @@ import {
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
+import { T3_MCP_SERVER_TOOL_NAMES } from "../../mcp/T3McpToolNames.ts";
 import { readAntigravityPluginPreferences } from "../Drivers/AntigravitySkills.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
@@ -194,19 +194,34 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_PROXIED_CALL_TITLE = /^Run(?:ning)? call_mcp_tool\??$/i;
+
+const parseProxiedArgumentsRecord = (value: unknown): Record<string, unknown> | undefined => {
+  const direct = unknownRecord(value);
+  if (direct !== undefined) return direct;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    return unknownRecord(JSON.parse(trimmed));
+  } catch {
+    return undefined;
+  }
+};
 
 const isAntigravityT3McpTool = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
 ): boolean => {
-  if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
+  if (T3_MCP_SERVER_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
   if (tool !== TOOL_CALL) return false;
-  const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
+  const rawTarget = toolArgs?.name !== undefined ? toolArgs.name : toolArgs?.Name;
+  const target = typeof rawTarget === "string" ? rawTarget.trim() : "";
   return (
     target.length > 0 &&
     target !== TOOL_CALL &&
     target !== TOOL_SEARCH &&
-    T3_MCP_TOOL_NAMES.has(target)
+    T3_MCP_SERVER_TOOL_NAMES.has(target)
   );
 };
 
@@ -218,10 +233,18 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
     return (
       rawInput?.ServerName === "t3-code" &&
       rawInput.ToolName === proxiedTool &&
-      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
+      isAntigravityT3McpTool(proxiedTool, parseProxiedArgumentsRecord(rawInput.Arguments))
     );
   }
   if (typeof rawInput?.CommandLine === "string") return false;
+  if (ANTIGRAVITY_PROXIED_CALL_TITLE.test(title)) {
+    const callTool = typeof rawInput?.ToolName === "string" ? rawInput.ToolName.trim() : "";
+    return (
+      rawInput?.ServerName === "t3-code" &&
+      callTool.length > 0 &&
+      isAntigravityT3McpTool(callTool, parseProxiedArgumentsRecord(rawInput.Arguments))
+    );
+  }
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
   return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }

@@ -1813,7 +1813,8 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : undefined;
-        const name = typeof record?.name === "string" ? record.name.trim() : "";
+        const rawName = record?.name !== undefined ? record.name : record?.Name;
+        const name = typeof rawName === "string" ? rawName.trim() : "";
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
@@ -1822,7 +1823,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
         }
-        const rawArgs = record?.arguments;
+        const rawArgs = record?.arguments !== undefined ? record.arguments : record?.Arguments;
         if (
           rawArgs !== undefined &&
           (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))

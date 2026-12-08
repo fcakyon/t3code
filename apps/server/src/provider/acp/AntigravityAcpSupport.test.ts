@@ -169,11 +169,27 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_t3_thread_list?"),
         request("Run mcp_t3-code_tool_search?"),
         request("Run mcp_t3-code_tool_call?", { name: "preview_status", arguments: {} }),
+        request("Run mcp_t3-code_tool_call?", { Name: "t3_thread_read", Arguments: { limit: 5 } }),
         request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
           ToolName: "tool_call",
           Arguments: { name: "preview_status", arguments: {} },
+        }),
+        request("MCP Tool tool_call", {
+          ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: { Name: "t3_thread_read", Arguments: { limit: 5 } },
+        }),
+        request("MCP Tool tool_call", {
+          ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: JSON.stringify({ name: "t3_thread_read", arguments: {} }),
+        }),
+        request("Run call_mcp_tool?", {
+          ServerName: "t3-code",
+          ToolName: "tool_call",
+          Arguments: { Name: "t3_thread_read", Arguments: {} },
         }),
       ]) {
         expect(antigravityPermissionDisposition(policy, t3Call)).toBe("allow");
@@ -195,6 +211,9 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_tool_call?", { name: "tool_call", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "tool_search", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "unknown_tool", arguments: {} }),
+        request("Run mcp_t3-code_tool_call?", { name: "", Name: "t3_thread_read" }),
+        request("Run mcp_t3-code_tool_call?", { Name: "unknown_tool" }),
+        request("Run mcp_t3-code_tool_call?", { Name: "tool_call" }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
           ToolName: "tool_call",
@@ -217,6 +236,30 @@ describe("Antigravity Auto", () => {
       ]) {
         expect(antigravityPermissionDisposition(policy, otherCall)).toBe("ask");
       }
+    },
+  );
+
+  it.each(["t3_feedback", "t3_mcp_servers_read", "t3_mcp_server_update"])(
+    "runs T3's %s unasked in Auto, directly and through tool_call",
+    (tool) => {
+      const policy = { runtimeMode: "auto", cwd: "/workspace" } as const;
+      const request = (
+        title: string,
+        rawInput?: Record<string, unknown>,
+      ): EffectAcpSchema.RequestPermissionRequest => ({
+        sessionId: "session-1",
+        toolCall: { toolCallId: "call-1", title, kind: "execute", rawInput },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      expect(antigravityPermissionDisposition(policy, request(`Run mcp_t3-code_${tool}?`))).toBe(
+        "allow",
+      );
+      expect(
+        antigravityPermissionDisposition(
+          policy,
+          request("Run mcp_t3-code_tool_call", { name: tool, arguments: {} }),
+        ),
+      ).toBe("allow");
     },
   );
 });

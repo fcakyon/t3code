@@ -1148,6 +1148,19 @@ const ANTIGRAVITY_TOOL_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/;
 
 const T3_MCP_TOOL_CALL_PROXY = "tool_call";
 
+function parseJsonRecord(value: unknown): Record<string, unknown> | undefined {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function unwrapT3ToolCallProxy(
   identity: AcpMcpToolCallIdentity,
   rawInput: Record<string, unknown> | undefined,
@@ -1157,12 +1170,13 @@ function unwrapT3ToolCallProxy(
   }
   // Native MCP wrappers pass `{ name, arguments }` directly; `is_mcp_tool_call` nests them under `arguments`.
   const innerRaw =
-    typeof rawInput?.name === "string"
+    typeof rawInput?.name === "string" || typeof rawInput?.Name === "string"
       ? rawInput
       : isRecord(rawInput?.arguments)
         ? rawInput.arguments
         : undefined;
-  const delegated = typeof innerRaw?.name === "string" ? innerRaw.name.trim() : "";
+  const rawDelegated = innerRaw?.name !== undefined ? innerRaw.name : innerRaw?.Name;
+  const delegated = typeof rawDelegated === "string" ? rawDelegated.trim() : "";
   if (
     delegated.length === 0 ||
     delegated === T3_MCP_TOOL_CALL_PROXY ||
@@ -1170,7 +1184,9 @@ function unwrapT3ToolCallProxy(
   ) {
     return identity;
   }
-  const delegatedInput = isRecord(innerRaw?.arguments) ? innerRaw.arguments : {};
+  const rawDelegatedInput =
+    innerRaw?.arguments !== undefined ? innerRaw.arguments : innerRaw?.Arguments;
+  const delegatedInput = isRecord(rawDelegatedInput) ? rawDelegatedInput : {};
   return {
     server: "t3-code",
     tool: delegated,
@@ -1197,7 +1213,7 @@ export function extractMcpToolCallIdentity(
   const proxiedServer = typeof rawInput?.ServerName === "string" ? rawInput.ServerName.trim() : "";
   const proxiedTool = typeof rawInput?.ToolName === "string" ? rawInput.ToolName.trim() : "";
   if (proxiedServer.length > 0 && proxiedTool.length > 0) {
-    const input = isRecord(rawInput?.Arguments) ? rawInput.Arguments : undefined;
+    const input = parseJsonRecord(rawInput?.Arguments);
     return unwrapT3ToolCallProxy(
       { server: proxiedServer, tool: proxiedTool, ...(input === undefined ? {} : { input }) },
       input,

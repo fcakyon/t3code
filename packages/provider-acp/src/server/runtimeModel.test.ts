@@ -1177,6 +1177,50 @@ describe("extractMcpToolCallIdentity", () => {
       tool: "html_render",
       input: { title: "Chart", html: "<p>hi</p>", height: 240 },
     });
+
+    const pascalToolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp-proxy-pascal",
+      kind: "execute",
+      title: "MCP Tool tool_call",
+      status: "completed",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: {
+          Name: "t3_thread_read",
+          Arguments: { limit: 5 },
+        },
+      },
+    });
+
+    expect(extractMcpToolCallIdentity(pascalToolCall)).toEqual({
+      server: "t3-code",
+      tool: "t3_thread_read",
+      input: { limit: 5 },
+    });
+
+    const stringifiedToolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp-proxy-stringified",
+      kind: "execute",
+      title: "MCP Tool tool_call",
+      status: "completed",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: JSON.stringify({
+          name: "t3_thread_read",
+          arguments: { limit: 5 },
+        }),
+      },
+    });
+
+    expect(extractMcpToolCallIdentity(stringifiedToolCall)).toEqual({
+      server: "t3-code",
+      tool: "t3_thread_read",
+      input: { limit: 5 },
+    });
   });
 });
 

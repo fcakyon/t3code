@@ -1057,12 +1057,14 @@ function parseProxiedMcpArguments(value: unknown): unknown {
 
 function unwrapAntigravityT3ToolCall(server: string, tool: string, args: unknown) {
   if (/^t3[-_ ]?code$/i.test(server) && tool === "tool_call" && isPlainRecord(args)) {
-    const delegated = typeof args.name === "string" ? args.name.trim() : "";
+    const rawDelegated = args.name !== undefined ? args.name : args.Name;
+    const delegated = typeof rawDelegated === "string" ? rawDelegated.trim() : "";
     if (delegated.length > 0 && delegated !== "tool_call" && delegated !== "tool_search") {
+      const delegatedArgs = args.arguments !== undefined ? args.arguments : args.Arguments;
       return {
         server: "t3-code",
         tool: delegated,
-        args: isPlainRecord(args.arguments) ? omitToolSummary(args.arguments) : args.arguments,
+        args: isPlainRecord(delegatedArgs) ? omitToolSummary(delegatedArgs) : delegatedArgs,
       };
     }
   }
