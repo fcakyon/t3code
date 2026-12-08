@@ -29,7 +29,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -225,6 +224,7 @@ describe("McpPreToolHooks", () => {
               threadId,
               providerSessionId: "fallback-session-id",
               providerInstanceId,
+              providerDriver: ProviderDriverKind.make("antigravity"),
               subagent: false,
             },
             client: undefined,
@@ -262,9 +262,6 @@ describe("McpPreToolHooks", () => {
                         ? Option.some({ id: projectId, workspaceRoot } as never)
                         : Option.none(),
                     ),
-                }),
-                Layer.mock(ProviderRegistry.ProviderRegistry)({
-                  getProviders: Effect.succeed([]),
                 }),
               ),
             ),
@@ -447,12 +444,6 @@ describe("McpPreToolHooks", () => {
                 Layer.mock(ProjectService.ProjectService)({
                   getShell: () => Effect.succeedNone,
                 }),
-                Layer.mock(ProviderRegistry.ProviderRegistry)({
-                  getProviders: Effect.succeed([
-                    { instanceId: codexInstanceId, driver: "codex" } as never,
-                    { instanceId: customAntigravityInstanceId, driver: "antigravity" } as never,
-                  ]),
-                }),
               ),
             ),
           );
@@ -483,6 +474,7 @@ describe("McpPreToolHooks", () => {
                 threadId: codexThreadId,
                 providerSessionId: "codex-session",
                 providerInstanceId: codexInstanceId,
+                providerDriver: ProviderDriverKind.make("codex"),
                 subagent: false,
               },
               client: undefined,
@@ -497,6 +489,7 @@ describe("McpPreToolHooks", () => {
                 threadId: customAgThreadId,
                 providerSessionId: "custom-ag-session",
                 providerInstanceId: customAntigravityInstanceId,
+                providerDriver: ProviderDriverKind.make("antigravity"),
                 subagent: false,
               },
               client: undefined,
@@ -504,7 +497,7 @@ describe("McpPreToolHooks", () => {
               issuedAt: 1,
             };
 
-            // 1. Codex skips via ProviderRegistry non-Antigravity fast path with zero DB lookups.
+            // 1. Codex skips the Antigravity hooks with zero DB lookups.
             const codexCall = yield* callWithScope(server, codexScope, "pull_request_create", {
               title: "Codex PR",
             });

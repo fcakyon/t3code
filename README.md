@@ -7,7 +7,7 @@
 <h1 align="center">T3 Code</h1>
 
 > [!NOTE]
-> Upstream (`pingdotgg/t3code`) does not accept external pull requests, so this fork maintains bug fixes and provider improvements on top of upstream. See [fcakyon-changelog.md](./fcakyon-changelog.md) for the list of patches.
+> See [fcakyon-changelog.md](./fcakyon-changelog.md) for the patches this fork carries on top of upstream.
 
 <p align="center">The open-source control plane for coding agents.</p>
 

@@ -1,4 +1,3 @@
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
@@ -19,10 +18,8 @@ import {
   readAntigravityPlugins,
   resolveAntigravityUserHome,
 } from "../provider/Drivers/AntigravitySkills.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
-const ANTIGRAVITY_PROVIDER_THREAD_PREFIX = "provider-thread:provider:antigravity:";
 const DEFAULT_HOOK_TIMEOUT_SECONDS = 30;
 const MIN_HOOK_TIMEOUT_SECONDS = 1;
 const MAX_HOOK_TIMEOUT_SECONDS = 300;
@@ -57,23 +54,6 @@ const safeDecodeURIComponent = (value: string): string => {
   } catch {
     return value;
   }
-};
-
-const isAntigravityProviderThreadId = (
-  activeProviderThreadId: string | null | undefined,
-  depth = 0,
-): boolean => {
-  if (!activeProviderThreadId || depth > 3) {
-    return false;
-  }
-  if (activeProviderThreadId.startsWith(ANTIGRAVITY_PROVIDER_THREAD_PREFIX)) {
-    return true;
-  }
-  const parts = activeProviderThreadId.split(":");
-  if (parts[0] === "provider-thread" && parts[1] === "reimport" && parts[3]) {
-    return isAntigravityProviderThreadId(safeDecodeURIComponent(parts[3]), depth + 1);
-  }
-  return false;
 };
 
 const extractNativeThreadId = (
@@ -339,47 +319,7 @@ export const evaluateAntigravityPreToolHooks = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string | undefined> {
   const scopeOption = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const threadScope = Option.getOrUndefined(scopeOption)?.thread;
-  if (threadScope === undefined) {
-    return undefined;
-  }
-
-  const [providerRegistryOption, threadsOption] = yield* Effect.all([
-    Effect.serviceOption(ProviderRegistry.ProviderRegistry),
-    Effect.serviceOption(ThreadManagementService.ThreadManagementService),
-  ]);
-
-  let caller: OrchestrationV2ThreadShell | null | undefined;
-  let isAntigravityThread = false;
-
-  if (Option.isSome(providerRegistryOption)) {
-    const providers = yield* catchNonInterrupt(
-      providerRegistryOption.value.getProviders,
-      undefined,
-    );
-    const matchedProvider = providers?.find(
-      (provider) => provider.instanceId === threadScope.providerInstanceId,
-    );
-    if (matchedProvider !== undefined) {
-      if (matchedProvider.driver !== "antigravity") {
-        return undefined;
-      }
-      isAntigravityThread = true;
-    }
-  }
-
-  if (!isAntigravityThread && threadScope.providerInstanceId === "antigravity") {
-    isAntigravityThread = true;
-  }
-
-  if (!isAntigravityThread && Option.isSome(threadsOption)) {
-    caller = yield* catchNonInterrupt(
-      threadsOption.value.getThreadShell(threadScope.threadId),
-      null,
-    );
-    isAntigravityThread = isAntigravityProviderThreadId(caller?.activeProviderThreadId);
-  }
-
-  if (!isAntigravityThread) {
+  if (threadScope?.providerDriver !== "antigravity") {
     return undefined;
   }
 
@@ -463,12 +403,10 @@ export const evaluateAntigravityPreToolHooks = Effect.fnUntraced(function* (
     return undefined;
   }
 
-  if (caller === undefined && Option.isSome(threadsOption)) {
-    caller = yield* catchNonInterrupt(
-      threadsOption.value.getThreadShell(threadScope.threadId),
-      null,
-    );
-  }
+  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  const caller = Option.isSome(threads)
+    ? yield* catchNonInterrupt(threads.value.getThreadShell(threadScope.threadId), null)
+    : null;
 
   let workspaceCwd: string | undefined = caller?.worktreePath ?? undefined;
   if (workspaceCwd === undefined && caller?.projectId) {
