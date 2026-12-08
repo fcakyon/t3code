@@ -47,7 +47,9 @@ const ProfileSettingsJson = Schema.fromJsonString(Schema.Record(Schema.String, S
 const decodeStoredProfileSettings = Schema.decodeUnknownOption(ProfileSettingsJson);
 const decodeMachineProfileSettings = Schema.decodeUnknownEffect(ProfileSettingsJson);
 const encodeProfileSettings = Schema.encodeSync(ProfileSettingsJson);
-const machinePolicyFields = ["permissions", "allowNonWorkspaceAccess", "sandboxProxy"] as const;
+const machinePolicyFields = ["allowNonWorkspaceAccess"] as const;
+// agy acp's settingsProvider ignores permissions and sandboxProxy in settings.json, reading global permissions from config/config.json instead.
+const retiredMachinePolicyFields = ["permissions", "sandboxProxy"] as const;
 // T3 controls sandboxing and approvals via ACP modes; mirroring CLI mode flags traps full-access threads in the sandbox.
 const modeControlledMachineFields = ["enableTerminalSandbox", "toolPermission"] as const;
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
@@ -157,6 +159,9 @@ function antigravityProfileSettings(
     delete settings[field];
   }
   if (machine !== undefined) {
+    for (const field of retiredMachinePolicyFields) {
+      delete settings[field];
+    }
     for (const field of machinePolicyFields) {
       if (field in machine) settings[field] = machine[field];
       else delete settings[field];
@@ -419,12 +424,145 @@ const ProfileConfigJson = Schema.fromJsonString(
   Schema.StructWithRest(
     Schema.Struct({
       plugins: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, UnknownRecord))),
+      userSettings: Schema.optional(Schema.NullOr(UnknownRecord)),
     }),
     [UnknownRecord],
   ),
 );
 const decodeProfileConfig = Schema.decodeUnknownEffect(ProfileConfigJson);
 const encodeProfileConfig = Schema.encodeSync(ProfileConfigJson);
+const PERMISSION_GRANT_BUCKETS = ["allow", "ask", "deny"] as const;
+const PermissionGrants = Schema.Struct({
+  allow: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  ask: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  deny: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+});
+const decodePermissionGrants = Schema.decodeUnknownOption(PermissionGrants);
+
+interface AntigravityPermissionGrants {
+  readonly allow?: ReadonlyArray<string>;
+  readonly ask?: ReadonlyArray<string>;
+  readonly deny?: ReadonlyArray<string>;
+}
+
+function mergeAntigravityPermissionGrants(
+  ...sources: ReadonlyArray<unknown>
+): AntigravityPermissionGrants | undefined {
+  const buckets: Record<(typeof PERMISSION_GRANT_BUCKETS)[number], Set<string>> = {
+    allow: new Set(),
+    ask: new Set(),
+    deny: new Set(),
+  };
+  for (const source of sources) {
+    const decoded = decodePermissionGrants(source);
+    if (Option.isNone(decoded)) continue;
+    for (const bucket of PERMISSION_GRANT_BUCKETS) {
+      for (const entry of decoded.value[bucket] ?? []) {
+        if (entry.trim().length > 0) buckets[bucket].add(entry);
+      }
+    }
+  }
+  const merged: { allow?: string[]; ask?: string[]; deny?: string[] } = {};
+  for (const bucket of PERMISSION_GRANT_BUCKETS) {
+    if (buckets[bucket].size > 0) merged[bucket] = [...buckets[bucket]];
+  }
+  return Object.keys(merged).length === 0 ? undefined : merged;
+}
+
+function permissionGrantsEqual(existing: unknown, target: AntigravityPermissionGrants): boolean {
+  if (typeof existing !== "object" || existing === null || Array.isArray(existing)) {
+    return false;
+  }
+  const record = existing as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "allow" && key !== "ask" && key !== "deny") return false;
+  }
+  for (const bucket of PERMISSION_GRANT_BUCKETS) {
+    const left = record[bucket];
+    const right = target[bucket];
+    if (left === undefined && right === undefined) continue;
+    if (!Array.isArray(left) || right === undefined || left.length !== right.length) {
+      return false;
+    }
+    if (!left.every((item, index) => item === right[index])) return false;
+  }
+  return true;
+}
+
+/** agy acp loads global permission rules from `<gemini-dir>/config/config.json`, not `settings.json`. */
+const syncAntigravityProfilePermissions = Effect.fn("syncAntigravityProfilePermissions")(
+  function* (input: {
+    readonly profileConfigPath: string;
+    readonly userConfigPath: string;
+    readonly cliPermissions: unknown;
+  }) {
+    const userPermissionGrants = yield* readAntigravityBoundedFile(input.userConfigPath).pipe(
+      Effect.flatMap((raw) => {
+        const trimmed = raw?.replace(/^\uFEFF/, "") ?? "";
+        return trimmed.trim().length === 0
+          ? Effect.undefined
+          : decodeProfileConfig(trimmed).pipe(
+              Effect.map((config) => config.userSettings?.globalPermissionGrants),
+            );
+      }),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "Antigravity user config.json could not be read. Ignoring its global permissions.",
+          {
+            configPath: input.userConfigPath,
+            error,
+          },
+        ).pipe(Effect.as(undefined)),
+      ),
+    );
+    const merged = mergeAntigravityPermissionGrants(input.cliPermissions, userPermissionGrants);
+    const raw = (yield* readAntigravityBoundedFile(input.profileConfigPath))?.replace(
+      /^\uFEFF/,
+      "",
+    );
+    if (raw === undefined && merged === undefined) return;
+    const config = yield* decodeProfileConfig(
+      raw === undefined || raw.trim().length === 0 ? "{}" : raw,
+    );
+    const existingUserSettings = config.userSettings ?? undefined;
+    if (raw !== undefined) {
+      if (merged === undefined) {
+        if (
+          existingUserSettings === undefined ||
+          !("globalPermissionGrants" in existingUserSettings)
+        ) {
+          return;
+        }
+      } else if (permissionGrantsEqual(existingUserSettings?.globalPermissionGrants, merged)) {
+        return;
+      }
+    }
+    const nextUserSettings: Record<string, unknown> = existingUserSettings
+      ? { ...existingUserSettings }
+      : {};
+    if (merged === undefined) {
+      delete nextUserSettings.globalPermissionGrants;
+    } else {
+      nextUserSettings.globalPermissionGrants = merged;
+    }
+    const { userSettings: _previousUserSettings, ...rest } = config;
+    const nextConfig =
+      Object.keys(nextUserSettings).length > 0 ? { ...rest, userSettings: nextUserSettings } : rest;
+    yield* writeFileStringAtomically({
+      filePath: input.profileConfigPath,
+      contents: `${encodeProfileConfig(nextConfig)}\n`,
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Antigravity permission grants are not carried into the profile.", {
+          configPath: input.profileConfigPath,
+          error,
+        }),
+      ),
+    ),
+);
 
 /** agy reads plugin overrides only from the profile's config.json, and an explicit profile value wins. */
 const enableAntigravityProfilePlugins = Effect.fn("enableAntigravityProfilePlugins")(
@@ -720,19 +858,26 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
+  const reuseMachineProfile =
+    input.reuseMachineProfile === true && auth.authMethod === "oauth-personal";
+  let cliPermissions: unknown;
   yield* Effect.gen(function* () {
     const settingsPath = path.join(acpDirectory, "settings.json");
     const stored = yield* fs
       .readFileString(settingsPath)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
     const machineProfile = path.join(userHome, ".gemini", "antigravity-cli");
-    const reuseMachineProfile = input.reuseMachineProfile && auth.authMethod === "oauth-personal";
     const machine = reuseMachineProfile
       ? yield* fs.readFileString(path.join(machineProfile, "settings.json")).pipe(
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+          Effect.map((raw) => {
+            const trimmed = raw.replace(/^\uFEFF/, "");
+            return trimmed.trim().length === 0 ? "{}" : trimmed;
+          }),
           Effect.flatMap(decodeMachineProfileSettings),
         )
       : undefined;
+    cliPermissions = machine?.permissions;
     if (reuseMachineProfile && stored === undefined) {
       const tokenName = "antigravity-oauth-token";
       const token = yield* fs
@@ -766,6 +911,13 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
   }
   yield* linkAntigravityUserPlugins({ profileDirectory: geminiHome, userHome, platform });
+  if (reuseMachineProfile) {
+    yield* syncAntigravityProfilePermissions({
+      profileConfigPath: path.join(geminiHome, "config", "config.json"),
+      userConfigPath: path.join(userHome, ".gemini", "config", "config.json"),
+      cliPermissions,
+    });
+  }
   return profile;
 });
 

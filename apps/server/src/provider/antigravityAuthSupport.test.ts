@@ -696,18 +696,36 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const userHome = path.join(directory, "home");
       const machineProfile = path.join(userHome, ".gemini", "antigravity-cli");
       const machineSettings = path.join(machineProfile, "settings.json");
+      const userConfigDir = path.join(userHome, ".gemini", "config");
+      const userConfigPath = path.join(userConfigDir, "config.json");
       const tokenName = "antigravity-oauth-token";
       yield* fs.makeDirectory(machineProfile, { recursive: true });
+      yield* fs.makeDirectory(userConfigDir, { recursive: true });
       yield* fs.writeFileString(path.join(machineProfile, tokenName), "machine-test-sign-in");
       yield* fs.writeFileString(
         machineSettings,
-        JSON.stringify({
+        `\uFEFF${JSON.stringify({
           enableTerminalSandbox: true,
-          permissions: { allow: ["command(gh repo view)"] },
+          permissions: {
+            allow: ["command(gh repo view)", "mcp(alim/meetings_list)", ""],
+            ask: ["command(git push)"],
+            deny: ["command(rm -rf)"],
+          },
           toolPermission: "proceed-in-sandbox",
           allowNonWorkspaceAccess: true,
           sandboxProxy: { allow: ["api.github.com"] },
           auth: { type: "agent-platform" },
+        })}`,
+      );
+      yield* fs.writeFileString(
+        userConfigPath,
+        JSON.stringify({
+          userSettings: {
+            globalPermissionGrants: {
+              allow: ["mcp(alim/meetings_list)", "mcp(slack/channels_list)"],
+              deny: ["command(sudo)"],
+            },
+          },
         }),
       );
 
@@ -718,12 +736,20 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       };
       const profile = yield* prepareAntigravityProfile(input);
       const settingsPath = path.join(profile.acpDirectory, "settings.json");
+      const profileConfigPath = path.join(profile.geminiHome, "config", "config.json");
       const tokenPath = path.join(profile.acpDirectory, tokenName);
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
-        permissions: { allow: ["command(gh repo view)"] },
         allowNonWorkspaceAccess: true,
-        sandboxProxy: { allow: ["api.github.com"] },
+      });
+      expect(decodeJson(yield* fs.readFileString(profileConfigPath))).toEqual({
+        userSettings: {
+          globalPermissionGrants: {
+            allow: ["command(gh repo view)", "mcp(alim/meetings_list)", "mcp(slack/channels_list)"],
+            ask: ["command(git push)"],
+            deny: ["command(rm -rf)", "command(sudo)"],
+          },
+        },
       });
       expect(yield* fs.readFileString(tokenPath)).toBe("machine-test-sign-in");
 
@@ -733,18 +759,41 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           localPreference: true,
           enableTerminalSandbox: true,
           toolPermission: "proceed-in-sandbox",
+          permissions: { allow: ["command(stale)"] },
+          sandboxProxy: { allow: ["stale.example"] },
+        }),
+      );
+      yield* fs.writeFileString(
+        profileConfigPath,
+        JSON.stringify({
+          theme: "dark",
+          plugins: { "kept-off": { enabled: false } },
+          userSettings: {
+            browserJsExecutionPolicy: "allow",
+            globalPermissionGrants: { allow: ["command(stale)"] },
+          },
         }),
       );
       yield* fs.writeFileString(
         machineSettings,
         JSON.stringify({ permissions: { deny: ["command(gh)"] } }),
       );
+      yield* fs.remove(userConfigPath);
       yield* fs.remove(tokenPath);
       yield* prepareAntigravityProfile(input);
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
         localPreference: true,
-        permissions: { deny: ["command(gh)"] },
+      });
+      expect(decodeJson(yield* fs.readFileString(profileConfigPath))).toEqual({
+        theme: "dark",
+        plugins: { "kept-off": { enabled: false } },
+        userSettings: {
+          browserJsExecutionPolicy: "allow",
+          globalPermissionGrants: {
+            deny: ["command(gh)"],
+          },
+        },
       });
       expect(yield* fs.exists(tokenPath)).toBe(false);
       expect(yield* fs.readFileString(path.join(machineProfile, tokenName))).toBe(
@@ -756,6 +805,25 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
         localPreference: true,
+      });
+      expect(decodeJson(yield* fs.readFileString(profileConfigPath))).toEqual({
+        theme: "dark",
+        plugins: { "kept-off": { enabled: false } },
+        userSettings: {
+          browserJsExecutionPolicy: "allow",
+        },
+      });
+
+      yield* fs.writeFileString(
+        profileConfigPath,
+        JSON.stringify({
+          theme: "dark",
+          userSettings: { globalPermissionGrants: { allow: ["command(stale)"] } },
+        }),
+      );
+      yield* prepareAntigravityProfile(input);
+      expect(decodeJson(yield* fs.readFileString(profileConfigPath))).toEqual({
+        theme: "dark",
       });
 
       const separate = yield* prepareAntigravityProfile({
@@ -769,7 +837,55 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       ).toEqual({
         auth: { type: "oauth-personal" },
       });
+      expect(yield* fs.exists(path.join(separate.geminiHome, "config", "config.json"))).toBe(false);
     }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "retains both disabled-by-default plugin overrides and mirrored permissions in profile config.json",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(directory, "home");
+        const profileDirectory = path.join(directory, "profile");
+        const userPlugins = path.join(userHome, ".gemini", "config", "plugins");
+        const machineSettings = path.join(userHome, ".gemini", "antigravity-cli", "settings.json");
+        yield* fs.makeDirectory(path.join(userPlugins, "opted-in"), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(machineSettings), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(userPlugins, "opted-in", "plugin.json"),
+          JSON.stringify({ disabled: true }),
+        );
+        yield* fs.writeFileString(
+          path.join(userHome, ".gemini", "config", "config.json"),
+          JSON.stringify({ plugins: { "opted-in": { enabled: true } } }),
+        );
+        yield* fs.writeFileString(
+          machineSettings,
+          JSON.stringify({ permissions: { allow: ["mcp(alim/meetings_list)"] } }),
+        );
+
+        yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          reuseMachineProfile: true,
+        });
+
+        expect(
+          decodeJson(
+            yield* fs.readFileString(path.join(profileDirectory, "config", "config.json")),
+          ),
+        ).toEqual({
+          plugins: { "opted-in": { enabled: true } },
+          userSettings: {
+            globalPermissionGrants: {
+              allow: ["mcp(alim/meetings_list)"],
+            },
+          },
+        });
+      }),
   );
 
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
