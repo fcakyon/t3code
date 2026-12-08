@@ -619,9 +619,14 @@ export interface AcpAdapterV2Flavor {
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => AcpPermissionDisposition;
-  readonly commandApproval?: (
-    request: EffectAcpSchema.RequestPermissionRequest,
-  ) => { readonly prompt: string; readonly commandSummary?: string } | undefined;
+  readonly commandApproval?: (request: EffectAcpSchema.RequestPermissionRequest) =>
+    | {
+        readonly prompt: string;
+        readonly commandSummary?: string;
+        readonly appName?: string;
+        readonly requestKind?: ProviderRequestKind;
+      }
+    | undefined;
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
@@ -1317,7 +1322,10 @@ function acpUserMcpServers(
           name: server.name,
           url: server.transport.url,
           headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
-            ([name, value]) => ({ name, value }),
+            ([name, value]) => ({
+              name,
+              value,
+            }),
           ),
         },
   );
@@ -8404,9 +8412,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
+          const commandApproval = flavor.commandApproval?.(params);
           const presentation =
-            flavor.commandApproval?.(params) ??
-            (parsed.detail === undefined ? {} : { prompt: parsed.detail });
+            commandApproval === undefined
+              ? parsed.detail === undefined
+                ? {}
+                : { prompt: parsed.detail }
+              : {
+                  prompt: commandApproval.prompt,
+                  ...(commandApproval.commandSummary === undefined
+                    ? {}
+                    : { commandSummary: commandApproval.commandSummary }),
+                  ...(commandApproval.appName === undefined
+                    ? {}
+                    : { appName: commandApproval.appName }),
+                };
           const presentationPrompt = "prompt" in presentation ? presentation.prompt : undefined;
           const approvalOptions = flavor.approvalOptions?.(params);
           const nativeRequestId = params.toolCall.toolCallId;
@@ -8427,7 +8447,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           const now = yield* DateTime.now;
           const nodeId = idAllocator.derive.approvalNode({ requestId });
-          const requestKind = providerRequestKind(parsed.kind);
+          const requestKind = commandApproval?.requestKind ?? providerRequestKind(parsed.kind);
           const nativeItemRef = { driver, nativeId: nativeRequestId, strength: "weak" as const };
           const ordinal = yield* resolveItemOrdinal(
             context,

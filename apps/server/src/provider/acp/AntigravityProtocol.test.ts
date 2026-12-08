@@ -651,7 +651,10 @@ describe("Antigravity tool results", () => {
       });
       expect(
         normalizeAntigravityToolCall(mergeToolCallState(failed, followUp.toolCall)),
-      ).toMatchObject({ status: "failed", data: { item: { exitCode: code } } });
+      ).toMatchObject({
+        status: "failed",
+        data: { item: { exitCode: code } },
+      });
     },
   );
 
@@ -1240,5 +1243,183 @@ describe("antigravity approval normalization and presentation", () => {
     } finally {
       NodeFS.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("formats proxied, direct, unwrapped, and _meta MCP permission approvals with bounded head+tail args", () => {
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "mcp-slack",
+          kind: "execute",
+          title: "MCP Tool conversations_history",
+          rawInput: {
+            ServerName: "slack",
+            ToolName: "conversations_history",
+            Arguments: { channel: "C123", limit: 10 },
+            toolSummary: "Read recent Slack messages",
+          },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "slack",
+      commandSummary: "Read recent Slack messages",
+      prompt: 'slack.conversations_history\n{\n  "channel": "C123",\n  "limit": 10\n}',
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "mcp-unwrapped",
+          kind: "execute",
+          title: "MCP Tool tool_call",
+          rawInput: {
+            ServerName: "t3-code",
+            ToolName: "tool_call",
+            Arguments: JSON.stringify({ name: "ci_logs", arguments: { prNumber: 42 } }),
+          },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "t3-code",
+      prompt: 't3-code.ci_logs\n{\n  "prNumber": 42\n}',
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "mcp-malformed-proxy",
+          kind: "execute",
+          title: "MCP Tool tool_call",
+          rawInput: {
+            ServerName: "t3-code",
+            ToolName: "tool_call",
+            Arguments: { tool: "ci_logs", arguments: { prNumber: 49904 } },
+          },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "t3-code",
+      prompt:
+        't3-code.tool_call\n{\n  "tool": "ci_logs",\n  "arguments": {\n    "prNumber": 49904\n  }\n}',
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "mcp-direct-empty",
+          kind: "read",
+          title: "Run mcp_alim_meetings_list?",
+          rawInput: {},
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "alim",
+      prompt: "alim.meetings_list",
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "mcp-direct-same-keys",
+          kind: "execute",
+          title: "Run mcp_github_create_issue?",
+          rawInput: { ServerName: "t3-code", ToolName: "delegate_task" },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "github",
+      prompt:
+        'github.create_issue\n{\n  "ServerName": "t3-code",\n  "ToolName": "delegate_task"\n}',
+    });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        _meta: { is_mcp_tool_call: true },
+        toolCall: {
+          toolCallId: "mcp-meta",
+          kind: "other",
+          title: "MCP call",
+          rawInput: { server: "alim", tool: "meeting_read", meeting_id: "m-1" },
+        },
+      }),
+    ).toEqual({
+      requestKind: "permission",
+      appName: "alim",
+      prompt: 'alim.meeting_read\n{\n  "meeting_id": "m-1"\n}',
+    });
+
+    const oversized = antigravityCommandApproval({
+      sessionId: "session-1",
+      options: [],
+      toolCall: {
+        toolCallId: "mcp-huge",
+        kind: "execute",
+        title: "MCP Tool post_message",
+        rawInput: {
+          ServerName: "slack",
+          ToolName: "post_message",
+          Arguments: { prefix: "HEAD_MARKER", body: "a".repeat(8_000), suffix: "TAIL_MARKER" },
+        },
+      },
+    });
+    expect(oversized?.prompt).toContain("HEAD_MARKER");
+    expect(oversized?.prompt).toContain("[Arguments truncated]");
+    expect(oversized?.prompt).toContain("TAIL_MARKER");
+    expect(oversized?.prompt.length).toBeLessThanOrEqual("slack.post_message\n".length + 4_000);
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "shell-with-mcp-title",
+          kind: "execute",
+          title: "Run mcp_slack_channels_list",
+          rawInput: { CommandLine: "echo not-mcp", ServerName: "slack", ToolName: "channels_list" },
+        },
+      }),
+    ).toEqual({ prompt: "echo not-mcp" });
+
+    expect(
+      antigravityCommandApproval({
+        sessionId: "session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "non-mcp-run",
+          kind: "execute",
+          title: "Running custom_script",
+          rawInput: { ServerName: "t3-code", ToolName: "delegate_task" },
+        },
+      }),
+    ).toBeUndefined();
+
+    const eagerMcpPathReq = antigravityNormalizePermissionRequest({
+      sessionId: "session-1",
+      options: [],
+      toolCall: {
+        toolCallId: "mcp-direct-path",
+        kind: "other",
+        title: "Run mcp_slack_read_file?",
+        rawInput: { path: "/remote/file.ts" },
+      },
+    });
+    expect(eagerMcpPathReq.toolCall.locations).toBeUndefined();
   });
 });

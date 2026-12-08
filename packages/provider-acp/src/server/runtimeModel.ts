@@ -30,6 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // Modes were removed from ACP v2, so the v1 wire schema is the source of truth.
 const isSessionModeState = Schema.is(EffectAcpSchemaV1.SessionModeState);
+const isJsonRecord = Schema.is(Schema.Record(Schema.String, Schema.Json));
 
 export interface AcpSessionMode {
   readonly id: string;
@@ -1345,7 +1346,7 @@ export function withTrackedPermissionToolCall(
   tracked: AcpToolCallState | undefined,
 ): EffectAcpSchema.RequestPermissionRequest {
   if (tracked === undefined) return params;
-  const { title, kind, rawInput, locations } = params.toolCall;
+  const { title, kind, rawInput, locations, _meta } = params.toolCall;
   return {
     ...params,
     toolCall: {
@@ -1360,6 +1361,9 @@ export function withTrackedPermissionToolCall(
         : {}),
       ...(locations === undefined && Array.isArray(tracked.data.locations)
         ? { locations: tracked.data.locations }
+        : {}),
+      ...(_meta === undefined && isJsonRecord(tracked.data.meta)
+        ? { _meta: tracked.data.meta }
         : {}),
     },
   };

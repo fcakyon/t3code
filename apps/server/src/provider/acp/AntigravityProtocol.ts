@@ -47,6 +47,8 @@ import {
 const TOOL_TEXT_LIMIT = 8_000;
 const TOOL_TEXT_TRUNCATED = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED = "\n\n[Command truncated]\n\n";
+const MCP_ARGS_TRUNCATED = "\n\n[Arguments truncated]\n\n";
+const MCP_ARGS_LIMIT = 4_000;
 const NATIVE_LABEL_LIMIT = 512;
 
 const NativeToolFields = Schema.Struct({
@@ -296,13 +298,21 @@ function boundCommandText(text: string, limit = TOOL_TEXT_LIMIT): string {
   return copyBoundedText(`${TOOL_TEXT_TRUNCATED}${tail}`);
 }
 
-// An ID-only approval uses this copy. Keep the program and the final shell clause.
-function boundCommandLine(text: string, limit = TOOL_TEXT_LIMIT): string {
+function boundHeadTailText(text: string, marker: string, limit: number): string {
   if (text.length <= limit) return text;
-  const keep = Math.max(0, limit - COMMAND_LINE_TRUNCATED.length);
+  const keep = Math.max(0, limit - marker.length);
   const head = withoutTrailingHighSurrogate(text.slice(0, Math.ceil(keep / 2)));
   const tail = text.slice(text.length - Math.floor(keep / 2)).replace(/^[\uDC00-\uDFFF]/u, "");
-  return copyBoundedText(`${head}${COMMAND_LINE_TRUNCATED}${tail}`);
+  return copyBoundedText(`${head}${marker}${tail}`);
+}
+
+// An ID-only approval uses this copy. Keep the program and the final shell clause.
+function boundCommandLine(text: string, limit = TOOL_TEXT_LIMIT): string {
+  return boundHeadTailText(text, COMMAND_LINE_TRUNCATED, limit);
+}
+
+function boundMcpArguments(text: string, limit = MCP_ARGS_LIMIT): string {
+  return boundHeadTailText(text, MCP_ARGS_TRUNCATED, limit);
 }
 
 const COMMAND_LINE_FIELDS = new Set(["CommandLine", "command_line", "commandLine", "command"]);
@@ -1003,20 +1013,160 @@ function normalizeEditRawInput(rawInput: unknown): unknown {
     : { TargetContent: edit.Target, ReplacementContent: edit.Replacement };
 }
 
-export function antigravityNormalizePermissionRequest(
+const ANTIGRAVITY_MCP_CALL_TITLE =
+  /^Run(?:ning)? mcp_(?<server>[A-Za-z0-9-]+)_(?<tool>[A-Za-z0-9_.-]+)\??$/;
+const GENERIC_RUN_TITLE = /^Run(?:ning)?\b/i;
+const PROXIED_MCP_TOOL_CALL_TITLE = /^Run(?:ning)? call_mcp_tool\??$/i;
+const MCP_META_WRAPPER_FIELDS = new Set(["server", "tool", "toolSummary"]);
+const PROXIED_MCP_WRAPPER_KEYS = new Set(["ServerName", "ToolName"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Predicate.isObject(value) && !Array.isArray(value);
+}
+
+function omitFields(
+  record: Record<string, unknown>,
+  fields: ReadonlySet<string>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (!fields.has(key)) next[key] = value;
+  }
+  return next;
+}
+
+function mergedPermissionMeta(
   request: EffectAcpSchema.RequestPermissionRequest,
-): EffectAcpSchema.RequestPermissionRequest {
+): Record<string, unknown> | undefined {
+  const requestMeta = isPlainRecord(request._meta) ? request._meta : undefined;
+  const toolCallMeta = isPlainRecord(request.toolCall._meta) ? request.toolCall._meta : undefined;
+  if (requestMeta === undefined && toolCallMeta === undefined) return undefined;
+  return { ...requestMeta, ...toolCallMeta };
+}
+
+function parseProxiedMcpArguments(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+function unwrapAntigravityT3ToolCall(server: string, tool: string, args: unknown) {
+  if (/^t3[-_ ]?code$/i.test(server) && tool === "tool_call" && isPlainRecord(args)) {
+    const delegated = typeof args.name === "string" ? args.name.trim() : "";
+    if (delegated.length > 0 && delegated !== "tool_call" && delegated !== "tool_search") {
+      return {
+        server: "t3-code",
+        tool: delegated,
+        args: isPlainRecord(args.arguments) ? omitToolSummary(args.arguments) : args.arguments,
+      };
+    }
+  }
+  return {
+    server,
+    tool,
+    args: isPlainRecord(args) ? omitToolSummary(args) : args,
+  };
+}
+
+function extractAntigravityMcpCall(request: EffectAcpSchema.RequestPermissionRequest):
+  | {
+      readonly server?: string;
+      readonly tool: string;
+      readonly args?: unknown;
+    }
+  | undefined {
   const { toolCall } = request;
+  if (antigravityCommandInput(toolCall.rawInput).command?.trim()) {
+    return undefined;
+  }
+  const trimmedTitle = toolCall.title?.trim() ?? "";
+  const rawInput = isPlainRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+  const meta = mergedPermissionMeta(request);
+
+  // Checked before `ServerName` so a direct MCP tool whose own input names `ServerName` keeps its identity.
+  const directMatch = ANTIGRAVITY_MCP_CALL_TITLE.exec(trimmedTitle)?.groups;
+  if (directMatch?.server && directMatch.tool) {
+    return unwrapAntigravityT3ToolCall(
+      directMatch.server,
+      directMatch.tool,
+      rawInput === undefined ? toolCall.rawInput : omitToolSummary(rawInput),
+    );
+  }
+
+  const proxiedServer = typeof rawInput?.ServerName === "string" ? rawInput.ServerName.trim() : "";
+  const proxiedTool = typeof rawInput?.ToolName === "string" ? rawInput.ToolName.trim() : "";
+  const skipProxiedIdentityFallback =
+    GENERIC_RUN_TITLE.test(trimmedTitle) && !PROXIED_MCP_TOOL_CALL_TITLE.test(trimmedTitle);
+  if (proxiedServer.length > 0 && proxiedTool.length > 0 && !skipProxiedIdentityFallback) {
+    return unwrapAntigravityT3ToolCall(
+      proxiedServer,
+      proxiedTool,
+      parseProxiedMcpArguments(rawInput?.Arguments),
+    );
+  }
+
+  const fallbackRawInput =
+    rawInput !== undefined && skipProxiedIdentityFallback
+      ? omitFields(rawInput, PROXIED_MCP_WRAPPER_KEYS)
+      : toolCall.rawInput;
   const mcpIdentity = extractMcpToolCallIdentity({
     toolCallId: toolCall.toolCallId,
     ...(typeof toolCall.title === "string" ? { title: toolCall.title } : {}),
     data: {
       ...(toolCall.title !== undefined ? { title: toolCall.title } : {}),
-      ...(toolCall.rawInput !== undefined ? { rawInput: toolCall.rawInput } : {}),
-      ...(Predicate.isObject(request._meta) ? { meta: request._meta } : {}),
+      ...(fallbackRawInput !== undefined ? { rawInput: fallbackRawInput } : {}),
+      ...(meta !== undefined ? { meta } : {}),
     },
   });
-  if (mcpIdentity !== undefined) return request;
+  if (mcpIdentity !== undefined) {
+    let args: unknown;
+    if (mcpIdentity.input !== undefined) {
+      args = isPlainRecord(mcpIdentity.input)
+        ? omitToolSummary(mcpIdentity.input)
+        : mcpIdentity.input;
+    } else if (
+      meta?.is_mcp_tool_call === true &&
+      rawInput !== undefined &&
+      typeof rawInput.server === "string" &&
+      typeof rawInput.tool === "string"
+    ) {
+      args =
+        "arguments" in rawInput
+          ? isPlainRecord(rawInput.arguments)
+            ? omitToolSummary(rawInput.arguments)
+            : rawInput.arguments
+          : omitFields(rawInput, MCP_META_WRAPPER_FIELDS);
+    } else {
+      args = rawInput === undefined ? toolCall.rawInput : omitToolSummary(rawInput);
+    }
+    return {
+      server: mcpIdentity.server,
+      tool: mcpIdentity.tool,
+      ...(args !== undefined ? { args } : {}),
+    };
+  }
+
+  if (meta?.is_mcp_tool_call === true && trimmedTitle.length > 0) {
+    const args = rawInput === undefined ? toolCall.rawInput : omitToolSummary(rawInput);
+    return {
+      tool: trimmedTitle,
+      ...(args !== undefined ? { args } : {}),
+    };
+  }
+
+  return undefined;
+}
+
+export function antigravityNormalizePermissionRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): EffectAcpSchema.RequestPermissionRequest {
+  const { toolCall } = request;
+  if (extractAntigravityMcpCall(request) !== undefined) return request;
 
   const { command } = antigravityCommandInput(toolCall.rawInput);
   const hasDiffContent =
@@ -1156,17 +1306,52 @@ function extractAntigravityApprovalDiff(
   return patches.length === 0 ? undefined : patches.join("\n\n");
 }
 
+function formatMcpApprovalArguments(args: unknown): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  if (typeof args === "string") {
+    const trimmed = args.trim();
+    return trimmed.length === 0 ? undefined : boundMcpArguments(trimmed);
+  }
+  if (isPlainRecord(args) && Object.keys(args).length === 0) {
+    return undefined;
+  }
+  try {
+    const json = JSON.stringify(args, null, 2);
+    return json ? boundMcpArguments(json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatAntigravityMcpApproval(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  commandSummary: string | undefined,
+) {
+  const mcp = extractAntigravityMcpCall(request);
+  if (mcp === undefined) return undefined;
+  const header = mcp.server ? `${mcp.server}.${mcp.tool}` : mcp.tool;
+  const formattedArgs = formatMcpApprovalArguments(mcp.args);
+  return {
+    prompt: formattedArgs === undefined ? header : `${header}\n${formattedArgs}`,
+    requestKind: "permission" as const,
+    ...(mcp.server ? { appName: mcp.server } : {}),
+    ...(commandSummary !== undefined ? { commandSummary } : {}),
+  };
+}
+
 export function antigravityCommandApproval(request: EffectAcpSchema.RequestPermissionRequest) {
   const { toolCall } = request;
   const commandSummary = validAntigravityToolSummary(toolCall.rawInput);
   if (toolCall.kind === "execute") {
     const { command, cwd } = antigravityCommandInput(toolCall.rawInput);
-    if (!command?.trim()) return undefined;
+    if (!command?.trim()) return formatAntigravityMcpApproval(request, commandSummary);
     return {
       prompt: cwd?.trim() ? `${cwd}\n$ ${command}` : command,
       ...(commandSummary !== undefined ? { commandSummary } : {}),
     };
   }
+  const mcpApproval = formatAntigravityMcpApproval(request, commandSummary);
+  if (mcpApproval !== undefined) return mcpApproval;
   const isMutation =
     toolCall.kind === "edit" || toolCall.kind === "delete" || toolCall.kind === "move";
   const paths = isMutation ? collectAntigravityApprovalPaths(toolCall) : [];

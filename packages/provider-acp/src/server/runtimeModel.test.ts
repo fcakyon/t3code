@@ -1246,6 +1246,43 @@ describe("permission request detail improvements", () => {
     expect(merged.toolCall.content).toBeUndefined();
   });
 
+  it("inherits tracked _meta when omitted while preserving explicit _meta and empty rawInput", () => {
+    const tracked: AcpToolCallState = {
+      toolCallId: "call-mcp",
+      kind: "other",
+      title: "MCP write",
+      status: "pending",
+      data: {
+        rawInput: { server: "slack", tool: "conversations_history" },
+        meta: { is_mcp_tool_call: true },
+      },
+    };
+    const inherited = withTrackedPermissionToolCall(
+      {
+        sessionId: "session-1",
+        options: [],
+        toolCall: { toolCallId: "call-mcp", rawInput: {} },
+      },
+      tracked,
+    );
+    expect(inherited.toolCall.rawInput).toEqual({});
+    expect(inherited.toolCall._meta).toEqual({ is_mcp_tool_call: true });
+
+    const explicitMeta = withTrackedPermissionToolCall(
+      {
+        sessionId: "session-1",
+        options: [],
+        toolCall: { toolCallId: "call-mcp", _meta: { custom: true } },
+      },
+      tracked,
+    );
+    expect(explicitMeta.toolCall._meta).toEqual({ custom: true });
+    expect(explicitMeta.toolCall.rawInput).toEqual({
+      server: "slack",
+      tool: "conversations_history",
+    });
+  });
+
   it("bounds location lines at 4096 characters with a remaining count suffix", () => {
     const paths = Array.from(
       { length: 60 },

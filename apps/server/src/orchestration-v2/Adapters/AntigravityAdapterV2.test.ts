@@ -2525,6 +2525,63 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "emits permission kind, appName, summary, and formatted arguments for Antigravity MCP approvals",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, throughPromptSettled, requestPermission, until } =
+          yield* openSessionWithRunningCommand(
+            { CommandLine: "echo ready" },
+            undefined,
+            undefined,
+            { runtimeMode: "approval-required" },
+          );
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "mcp-slack-1",
+              kind: "execute",
+              title: "MCP Tool conversations_history",
+              rawInput: {
+                ServerName: "slack",
+                ToolName: "conversations_history",
+                Arguments: { channel: "C123", limit: 10 },
+                toolSummary: "Read recent Slack messages",
+              },
+            },
+            options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+          },
+          { requestId: "approve-mcp-slack", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped);
+        const approvalEvents = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "approval_request",
+        );
+        const runtimeRequestEvent = approvalEvents.findLast(
+          (event) => event.type === "runtime_request.updated",
+        );
+        const turnItemEvent = approvalEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "approval_request",
+        );
+        assert.equal(
+          runtimeRequestEvent?.type === "runtime_request.updated"
+            ? runtimeRequestEvent.runtimeRequest.kind
+            : undefined,
+          "permission",
+        );
+        assert.include(turnItemEvent?.type === "turn_item.updated" ? turnItemEvent.turnItem : {}, {
+          requestKind: "permission",
+          appName: "slack",
+          commandSummary: "Read recent Slack messages",
+          prompt: 'slack.conversations_history\n{\n  "channel": "C123",\n  "limit": 10\n}',
+        });
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   // agy sets `IsDaemon` on a command it does not wait for. When it exits, the agent replies
   // with no prompt open.
   it.effect("continues in one run when a finished daemon wakes the agent", () =>
