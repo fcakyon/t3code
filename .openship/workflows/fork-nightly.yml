@@ -1,0 +1,360 @@
+name: Fork Nightly Release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: fork-nightly-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GITHUB_SHA: ${{ github.sha }}
+
+jobs:
+  prepare:
+    name: Prepare Nightly Draft Release
+    runs-on: [self-hosted, openship, macos, arm64, m5max]
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release_meta.outputs.version }}
+      tag: ${{ steps.release_meta.outputs.tag }}
+      release_name: ${{ steps.release_meta.outputs.name }}
+      short_sha: ${{ steps.release_meta.outputs.short_sha }}
+    steps:
+      - name: Configure PATH
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/vite-plus/fallback-bin" >> "$GITHUB_PATH"
+
+      - name: Checkout package metadata
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA:-$SHA_REF}"
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          server_url="${GITHUB_SERVER_URL:-https://github.com}"
+          git init .
+          git remote add origin "${server_url}/${repo}.git"
+          git fetch --no-tags --depth=1 origin "$sha"
+          git sparse-checkout set --no-cone /apps/desktop/package.json
+          git checkout --detach FETCH_HEAD
+
+      - id: release_meta
+        name: Resolve version and create draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Missing RELEASES_GITHUB_TOKEN}"
+          sha="${GITHUB_SHA:-$SHA_REF}"
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          export RELEASE_SHA="$sha" RELEASE_REPO="$repo"
+          node -e '
+            const fs = require("node:fs")
+            const { execFileSync } = require("node:child_process")
+            const repo = process.env.RELEASE_REPO
+            const sha = process.env.RELEASE_SHA
+            const rawPkg = JSON.parse(fs.readFileSync("apps/desktop/package.json", "utf8"))
+            const stable = String(rawPkg.version).replace(/[-+].*$/, "")
+            const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(stable)
+            if (!m) throw new Error("Invalid desktop package version: " + rawPkg.version)
+            const base = `${m[1]}.${m[2]}.${Number(m[3]) + 1}`
+            const now = new Date()
+            const pad = (n) => String(n).padStart(2, "0")
+            const date = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}`
+            const releases = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/releases?per_page=50`], { encoding: "utf8" }))
+            const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+            const pattern = new RegExp(`^v${escaped}-nightly\\.${date}\\.([0-9]+)$`)
+            let maxN = 0
+            for (const r of releases) {
+              const hit = pattern.exec(String(r.tag_name || ""))
+              if (hit) maxN = Math.max(maxN, Number(hit[1]))
+            }
+            const runNumber = Math.max(Number(process.env.GITHUB_RUN_NUMBER || "1"), maxN + 1)
+            const version = `${base}-nightly.${date}.${runNumber}`
+            const tag = `v${version}`
+            const shortSha = sha.slice(0, 12)
+            const releaseName = `T3 Code Nightly ${version} (${shortSha})`
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `version=${version}\ntag=${tag}\nname=${releaseName}\nshort_sha=${shortSha}\n`,
+            )
+          '
+
+          tag="$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+          release_name="$(sed -n 's/^name=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+          gh release create "$tag" \
+            --repo "$repo" \
+            --draft \
+            --prerelease \
+            --target "$sha" \
+            --title "$release_name" \
+            --notes "Nightly build from \`${sha}\`."
+
+  build_linux:
+    name: Build Linux x64 CLI
+    needs: [prepare]
+    runs-on: [self-hosted, openship, linux, x64]
+    container: ubuntu:24.04
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: "--max-old-space-size=4096"
+      CARGO_BUILD_JOBS: "4"
+      T3CODE_TELEMETRY_CHANNEL: dev
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            gh \
+            git \
+            jq \
+            libatomic1 \
+            libsecret-1-dev \
+            patchelf \
+            pkg-config \
+            python3
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Checkout source
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA:-$SHA_REF}"
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          server_url="${GITHUB_SERVER_URL:-https://github.com}"
+          git init .
+          git remote add origin "${server_url}/${repo}.git"
+          git fetch --no-tags --depth=1 origin "$sha"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup Vite+ and workspace dependencies
+        run: |
+          set -euo pipefail
+          vp_version="$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)"
+          node_version="$(jq -r '.engines.node' package.json)"
+          export VP_VERSION="$vp_version" VP_NODE_MANAGER=yes VP_HOME="$HOME/.vite-plus"
+          curl -fsSL https://vite.plus | bash
+          echo "VP_HOME=$HOME/.vite-plus" >> "$GITHUB_ENV"
+          echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.vite-plus/bin:$PATH"
+          vp env use "$node_version"
+          [[ "$(node -v)" == "v$node_version" ]]
+          vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Align package versions and build Linux server bundle
+        run: |
+          set -euo pipefail
+          node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+          vp run --filter t3 build
+          node scripts/apply-web-brand-assets.ts nightly apps/server/dist/client
+
+      - name: Build Linux x64 resource monitor
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --target x86_64-unknown-linux-gnu
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+          temp_dir="${RUNNER_TEMP:-/tmp}"
+          mkdir -p "$temp_dir/cli-resource-monitor/linux-x64"
+          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$temp_dir/cli-resource-monitor/linux-x64/t3-resource-monitor"
+
+      - name: Build and smoke-test Linux x64 CLI archive
+        run: |
+          set -euo pipefail
+          temp_dir="${RUNNER_TEMP:-/tmp}"
+          node apps/server/scripts/cli.ts build-exe --verbose
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch x64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --resource-monitor-dir "$temp_dir/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload Linux x64 CLI archive to draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          shopt -s nullglob
+          archives=(release-cli/t3-*.tar.gz)
+          if [[ ${#archives[@]} -ne 1 ]]
+          then
+            echo "Expected 1 Linux archive" >&2
+            exit 1
+          fi
+          gh release upload "${{ needs.prepare.outputs.tag }}" "${archives[@]}" --repo "$repo" --clobber
+
+  build_mac_arm64:
+    name: Build macOS arm64 Desktop & CLI
+    needs: [prepare]
+    runs-on: [self-hosted, openship, macos, arm64, m5max]
+    timeout-minutes: 45
+    env:
+      T3CODE_TELEMETRY_CHANNEL: dev
+      GITHUB_REPOSITORY: fcakyon/t3code
+    steps:
+      - name: Configure PATH
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/vite-plus/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/vite-plus/fallback-bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout source
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA:-$SHA_REF}"
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          server_url="${GITHUB_SERVER_URL:-https://github.com}"
+          git init .
+          git remote add origin "${server_url}/${repo}.git"
+          git fetch --no-tags --depth=1 origin "$sha"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup Node.js and workspace dependencies
+        run: |
+          set -euo pipefail
+          node_version="$(jq -r '.engines.node' package.json)"
+          vp env use "$node_version"
+          [[ "$(node -v)" == "v$node_version" ]]
+          vp install --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Align package versions and build desktop JS bundle
+        run: |
+          set -euo pipefail
+          node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+          vp run build:desktop
+          node scripts/apply-web-brand-assets.ts nightly apps/server/dist/client
+
+      - name: Build macOS arm64 resource monitor
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$HOME/.cache/t3code-openship-ci/cargo-target"
+          mkdir -p "$CARGO_TARGET_DIR"
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+          built="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/t3-resource-monitor"
+          temp_dir="${RUNNER_TEMP:-/tmp}"
+          mkdir -p "$temp_dir/cli-resource-monitor/darwin-arm64" native/resource-monitor/target/aarch64-apple-darwin/release
+          cp "$built" "$temp_dir/cli-resource-monitor/darwin-arm64/t3-resource-monitor"
+          cp "$built" native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
+
+      - name: Build and smoke-test macOS arm64 CLI archive
+        run: |
+          set -euo pipefail
+          temp_dir="${RUNNER_TEMP:-/tmp}"
+          node apps/server/scripts/cli.ts build-exe --verbose
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch arm64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --resource-monitor-dir "$temp_dir/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ needs.prepare.outputs.version }}"
+
+      - name: Build macOS arm64 desktop artifact
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: fcakyon/t3code
+        run: |
+          set -euo pipefail
+          vp run dist:desktop:artifact \
+            --platform mac \
+            --target dmg \
+            --arch arm64 \
+            --build-version "${{ needs.prepare.outputs.version }}" \
+            --skip-build \
+            --verbose
+
+      - name: Collect and upload macOS arm64 release assets
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          mkdir -p release-publish
+          shopt -s nullglob
+          for pattern in "release/*.dmg" "release/*.zip" "release/*.blockmap" "release/*.yml"
+          do
+            for file in $pattern
+            do
+              if [[ "$file" == */builder-debug.yml ]]
+              then
+                continue
+              fi
+              cp "$file" release-publish/
+            done
+          done
+          assets=(release-cli/t3-*.tar.gz release-publish/*)
+          if [[ ${#assets[@]} -le 1 ]]
+          then
+            echo "Expected macOS CLI and desktop assets" >&2
+            exit 1
+          fi
+          gh release upload "${{ needs.prepare.outputs.tag }}" "${assets[@]}" --repo "$repo" --clobber
+
+  publish_release:
+    name: Publish Fork Nightly Release
+    needs: [prepare, build_linux, build_mac_arm64]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: [self-hosted, openship, macos, arm64, m5max]
+    timeout-minutes: 15
+    steps:
+      - name: Configure PATH
+        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      - name: Finalize checksums and publish release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          LINUX_RESULT: ${{ needs.build_linux.result }}
+          MAC_RESULT: ${{ needs.build_mac_arm64.result }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY:-fcakyon/t3code}"
+          if [[ "$LINUX_RESULT" != "success" || "$MAC_RESULT" != "success" ]]
+          then
+            gh release delete "$TAG" --repo "$repo" --yes || true
+            echo "Build failed (linux=$LINUX_RESULT, mac=$MAC_RESULT)" >&2
+            exit 1
+          fi
+
+          mkdir -p release-cli
+          gh release download "$TAG" --repo "$repo" --pattern "t3-*.tar.gz" --dir release-cli --clobber
+          shopt -s nullglob
+          linux_archives=(release-cli/t3-*-linux-x64.tar.gz)
+          mac_archives=(release-cli/t3-*-darwin-arm64.tar.gz)
+          if [[ ${#linux_archives[@]} -ne 1 || ${#mac_archives[@]} -ne 1 ]]
+          then
+            echo "Missing expected CLI archives in draft release $TAG" >&2
+            exit 1
+          fi
+
+          (
+            cd release-cli
+            LC_ALL=C shasum -a 256 t3-*.tar.gz > SHA256SUMS
+            cat SHA256SUMS
+          )
+          gh release upload "$TAG" release-cli/SHA256SUMS --repo "$repo" --clobber
+          gh release edit "$TAG" --repo "$repo" --draft=false --prerelease
