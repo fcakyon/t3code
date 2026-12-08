@@ -2,6 +2,8 @@
 
 Active fork-only features, fixes, and release infrastructure on `nightly` (relative to `upstream/main`):
 
+- fix: Keep Codex's configured workspace-write sandbox in Auto and Auto-accept-edits ([issue #13987](https://github.com/pingdotgg/t3code/issues/13987), [PR #35449](https://github.com/pingdotgg/t3code/pull/35449)).
+- fix: Reuse machine Antigravity shell settings and seed the default ACP profile from a file-backed Google sign-in on first setup ([related settings PR #45154](https://github.com/pingdotgg/t3code/pull/45154), [session isolation #48159](https://github.com/pingdotgg/t3code/issues/48159)).
 - feat: Dispatch-only nightly release builds, `fcakyon/t3code` update feeds, and unsigned macOS `.zip` update swap in `ElectronUpdater` ([`aa3e7435e4`](https://github.com/fcakyon/t3code/commit/aa3e7435e4), [`59b6cf0ff9`](https://github.com/fcakyon/t3code/commit/59b6cf0ff9), [`453db3b3ab`](https://github.com/fcakyon/t3code/commit/453db3b3ab), [`935e25e3aa`](https://github.com/fcakyon/t3code/commit/935e25e3aa))
 - fix: Route initial attachment to a saved Antigravity session through the same resume-first choice as runtime reactivation, falling back to `session/load` when `session/resume` is not advertised instead of failing ([`18265feecd`](https://github.com/fcakyon/t3code/commit/18265feecd)). Upstream [#39930](https://github.com/pingdotgg/t3code/pull/39930) covers reactivation only.
 - fix: Place running Antigravity `edit_file` previews that use `Target` and `Replacement`, and use the completed whole-file diff for final line numbers ([pingdotgg/t3code#39073](https://github.com/pingdotgg/t3code/pull/39073)).

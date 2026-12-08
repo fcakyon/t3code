@@ -192,9 +192,11 @@ describe("CodexAdapterV2 runtime policy", () => {
     Effect.gen(function* () {
       const build = (
         runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access",
+        config?: CodexSchema.V2ConfigReadResponse__Config,
       ) =>
         CodexAdapterV2.buildCodexTurnStartParams({
           nativeThreadId: `native-${runtimeMode}`,
+          ...(config === undefined ? {} : { config }),
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: {
             runtimeMode,
@@ -209,7 +211,14 @@ describe("CodexAdapterV2 runtime policy", () => {
 
       const approvalRequired = yield* build("approval-required");
       const autoAcceptEdits = yield* build("auto-accept-edits");
-      const auto = yield* build("auto");
+      const auto = yield* build("auto", {
+        sandbox_workspace_write: {
+          network_access: true,
+          writable_roots: ["/shared"],
+          exclude_tmpdir_env_var: true,
+          exclude_slash_tmp: false,
+        },
+      });
       const fullAccess = yield* build("full-access");
 
       assert.equal(approvalRequired.approvalPolicy, "untrusted");
@@ -217,10 +226,16 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.equal(approvalRequired.sandboxPolicy?.type, "readOnly");
       assert.equal(autoAcceptEdits.approvalPolicy, "on-request");
       assert.equal(autoAcceptEdits.approvalsReviewer, "user");
-      assert.equal(autoAcceptEdits.sandboxPolicy?.type, "workspaceWrite");
+      assert.deepEqual(autoAcceptEdits.sandboxPolicy, { type: "workspaceWrite" });
       assert.equal(auto.approvalPolicy, "on-request");
       assert.equal(auto.approvalsReviewer, "auto_review");
-      assert.equal(auto.sandboxPolicy?.type, "workspaceWrite");
+      assert.deepEqual(auto.sandboxPolicy, {
+        type: "workspaceWrite",
+        networkAccess: true,
+        writableRoots: ["/shared"],
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: false,
+      });
       assert.deepEqual(fullAccess.approvalPolicy, {
         granular: {
           mcp_elicitations: true,
@@ -244,6 +259,12 @@ describe("CodexAdapterV2 runtime policy", () => {
       const build = (runtimeMode: "approval-required" | "auto-accept-edits" | "full-access") =>
         CodexAdapterV2.buildCodexTurnStartParams({
           nativeThreadId: `native-workspace-${runtimeMode}`,
+          config: {
+            sandbox_workspace_write: {
+              network_access: true,
+              writable_roots: ["/shared", "/work/api"],
+            },
+          },
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app", workspace },
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
@@ -253,7 +274,8 @@ describe("CodexAdapterV2 runtime policy", () => {
       const autoAcceptEdits = yield* build("auto-accept-edits");
       assert.deepEqual(autoAcceptEdits.sandboxPolicy, {
         type: "workspaceWrite",
-        writableRoots: ["/work/api"],
+        writableRoots: ["/shared", "/work/api"],
+        networkAccess: true,
       });
       assert.deepEqual((yield* build("approval-required")).sandboxPolicy, { type: "readOnly" });
       assert.deepEqual((yield* build("full-access")).sandboxPolicy, { type: "dangerFullAccess" });

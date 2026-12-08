@@ -662,6 +662,81 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect("reuses machine policy and initializes a private personal sign-in only once", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(directory, "home");
+      const machineProfile = path.join(userHome, ".gemini", "antigravity-cli");
+      const machineSettings = path.join(machineProfile, "settings.json");
+      const tokenName = "antigravity-oauth-token";
+      yield* fs.makeDirectory(machineProfile, { recursive: true });
+      yield* fs.writeFileString(path.join(machineProfile, tokenName), "machine-test-sign-in");
+      yield* fs.writeFileString(
+        machineSettings,
+        JSON.stringify({
+          enableTerminalSandbox: true,
+          permissions: { allow: ["command(gh repo view)"] },
+          toolPermission: "proceed-in-sandbox",
+          auth: { type: "agent-platform" },
+        }),
+      );
+
+      const input = {
+        profileDirectory: path.join(directory, "provider"),
+        userHome,
+        reuseMachineProfile: true,
+      };
+      const profile = yield* prepareAntigravityProfile(input);
+      const settingsPath = path.join(profile.acpDirectory, "settings.json");
+      const tokenPath = path.join(profile.acpDirectory, tokenName);
+      expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+        auth: { type: "oauth-personal" },
+        enableTerminalSandbox: true,
+        permissions: { allow: ["command(gh repo view)"] },
+        toolPermission: "proceed-in-sandbox",
+      });
+      expect(yield* fs.readFileString(tokenPath)).toBe("machine-test-sign-in");
+
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ localPreference: true }));
+      yield* fs.writeFileString(
+        machineSettings,
+        JSON.stringify({ permissions: { deny: ["command(gh)"] } }),
+      );
+      yield* fs.remove(tokenPath);
+      yield* prepareAntigravityProfile(input);
+      expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+        auth: { type: "oauth-personal" },
+        localPreference: true,
+        permissions: { deny: ["command(gh)"] },
+      });
+      expect(yield* fs.exists(tokenPath)).toBe(false);
+      expect(yield* fs.readFileString(path.join(machineProfile, tokenName))).toBe(
+        "machine-test-sign-in",
+      );
+
+      yield* fs.remove(machineSettings);
+      yield* prepareAntigravityProfile(input);
+      expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+        auth: { type: "oauth-personal" },
+        localPreference: true,
+      });
+
+      const separate = yield* prepareAntigravityProfile({
+        ...input,
+        profileDirectory: path.join(directory, "separate"),
+        reuseMachineProfile: false,
+      });
+      expect(yield* fs.exists(path.join(separate.acpDirectory, tokenName))).toBe(false);
+      expect(
+        decodeJson(yield* fs.readFileString(path.join(separate.acpDirectory, "settings.json"))),
+      ).toEqual({
+        auth: { type: "oauth-personal" },
+      });
+    }),
+  );
+
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

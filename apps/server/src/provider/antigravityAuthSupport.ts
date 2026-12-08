@@ -43,16 +43,11 @@ const maxStdoutLineBytes = 16 * 1024 * 1024;
 const authPrefixBytes = new TextEncoder().encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX);
 const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString);
 const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
-const ProfileSettingsFile = Schema.Struct({
-  auth: Schema.Struct({ type: Schema.String }),
-  gcp: Schema.optional(
-    Schema.Struct({
-      project: Schema.optional(Schema.String),
-      location: Schema.optional(Schema.String),
-    }),
-  ),
-});
-const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
+const ProfileSettingsJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
+const decodeStoredProfileSettings = Schema.decodeUnknownOption(ProfileSettingsJson);
+const decodeMachineProfileSettings = Schema.decodeUnknownEffect(ProfileSettingsJson);
+const encodeProfileSettings = Schema.encodeSync(ProfileSettingsJson);
+const machinePolicyFields = ["enableTerminalSandbox", "permissions", "toolPermission"] as const;
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -146,12 +141,28 @@ export function antigravityAuthConfigIssue(auth: AntigravityAuthConfig): string 
  * `auth.type` names the selected method so a native logout clears only that method's credentials
  * instead of every stored token. Never holds a credential.
  */
-function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
+function antigravityProfileSettings(
+  auth: AntigravityAuthConfig,
+  stored: string | undefined,
+  machine: Readonly<Record<string, unknown>> | undefined,
+): string {
+  const settings: Record<string, unknown> = {
+    ...Option.getOrElse(decodeStoredProfileSettings(stored), () => ({})),
+  };
+  delete settings.auth;
+  delete settings.gcp;
+  if (machine !== undefined) {
+    for (const field of machinePolicyFields) {
+      if (field in machine) settings[field] = machine[field];
+      else delete settings[field];
+    }
+  }
   const gcp = {
     ...(auth.gcpProject ? { project: auth.gcpProject } : {}),
     ...(auth.gcpLocation ? { location: auth.gcpLocation } : {}),
   };
   return `${encodeProfileSettings({
+    ...settings,
     auth: { type: auth.authMethod },
     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
   })}\n`;
@@ -594,6 +605,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly reuseMachineProfile?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -703,13 +715,47 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
-  yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
-    .pipe(
-      Effect.mapError(() =>
-        authSupportError("The Antigravity profile settings could not be written."),
-      ),
-    );
+  yield* Effect.gen(function* () {
+    const settingsPath = path.join(acpDirectory, "settings.json");
+    const stored = yield* fs
+      .readFileString(settingsPath)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    const machineProfile = path.join(userHome, ".gemini", "antigravity-cli");
+    const reuseMachineProfile = input.reuseMachineProfile && auth.authMethod === "oauth-personal";
+    const machine = reuseMachineProfile
+      ? yield* fs.readFileString(path.join(machineProfile, "settings.json")).pipe(
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+          Effect.flatMap(decodeMachineProfileSettings),
+        )
+      : undefined;
+    if (reuseMachineProfile && stored === undefined) {
+      const tokenName = "antigravity-oauth-token";
+      const token = yield* fs
+        .readFile(path.join(machineProfile, tokenName))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (token !== undefined) {
+        yield* Effect.gen(function* () {
+          const staging = yield* fs.makeTempDirectoryScoped({
+            directory: acpDirectory,
+            prefix: ".machine-login-",
+          });
+          const stagedToken = path.join(staging, tokenName);
+          yield* fs.writeFile(stagedToken, token, { mode: 0o600 });
+          yield* fs
+            .link(stagedToken, path.join(acpDirectory, tokenName))
+            .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+        }).pipe(Effect.scoped);
+      }
+    }
+    yield* writeFileStringAtomically({
+      filePath: settingsPath,
+      contents: antigravityProfileSettings(auth, stored, machine),
+    });
+  }).pipe(
+    Effect.mapError(() =>
+      authSupportError("The Antigravity profile settings could not be prepared."),
+    ),
+  );
   yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
