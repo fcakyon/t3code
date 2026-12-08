@@ -161,20 +161,20 @@ export const readAntigravityBoundedFile = Effect.fn("readAntigravityBoundedFile"
 });
 
 /** The explicit `plugins.<name>.enabled` values in a GEMINI_HOME's config.json. */
-const readAntigravityPluginPreferences = Effect.fn("readAntigravityPluginPreferences")(function* (
-  configPath: string,
-) {
-  const config = yield* readAntigravityBoundedFile(configPath);
-  const preferences =
-    config === undefined ? undefined : decodePluginPreferences(config.replace(/^\uFEFF/, ""));
-  return new Map(
-    Object.entries(
-      (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
-    ).flatMap(([name, plugin]) =>
-      plugin.enabled == null ? [] : [[name, plugin.enabled] as const],
-    ),
-  );
-});
+export const readAntigravityPluginPreferences = Effect.fn("readAntigravityPluginPreferences")(
+  function* (configPath: string) {
+    const config = yield* readAntigravityBoundedFile(configPath);
+    const preferences =
+      config === undefined ? undefined : decodePluginPreferences(config.replace(/^\uFEFF/, ""));
+    return new Map(
+      Object.entries(
+        (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
+      ).flatMap(([name, plugin]) =>
+        plugin.enabled == null ? [] : [[name, plugin.enabled] as const],
+      ),
+    );
+  },
+);
 
 const readAntigravityPluginManifest = Effect.fn("readAntigravityPluginManifest")(function* (
   pluginDirectory: string,
