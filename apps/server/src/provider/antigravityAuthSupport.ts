@@ -47,7 +47,9 @@ const ProfileSettingsJson = Schema.fromJsonString(Schema.Record(Schema.String, S
 const decodeStoredProfileSettings = Schema.decodeUnknownOption(ProfileSettingsJson);
 const decodeMachineProfileSettings = Schema.decodeUnknownEffect(ProfileSettingsJson);
 const encodeProfileSettings = Schema.encodeSync(ProfileSettingsJson);
-const machinePolicyFields = ["enableTerminalSandbox", "permissions", "toolPermission"] as const;
+const machinePolicyFields = ["permissions", "allowNonWorkspaceAccess", "sandboxProxy"] as const;
+// T3 controls sandboxing and approvals via ACP modes; mirroring CLI mode flags traps full-access threads in the sandbox.
+const modeControlledMachineFields = ["enableTerminalSandbox", "toolPermission"] as const;
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -151,6 +153,9 @@ function antigravityProfileSettings(
   };
   delete settings.auth;
   delete settings.gcp;
+  for (const field of modeControlledMachineFields) {
+    delete settings[field];
+  }
   if (machine !== undefined) {
     for (const field of machinePolicyFields) {
       if (field in machine) settings[field] = machine[field];
@@ -768,9 +773,13 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
   readonly cwd: string;
+  readonly addDirs?: ReadonlyArray<string> | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
 }): AcpSessionRuntime.AcpSpawnInput {
+  const addDirs = [
+    ...new Set((input.addDirs ?? []).filter((dir) => dir.trim().length > 0 && dir !== input.cwd)),
+  ];
   return {
     command: input.installation.executablePath,
     args: [
@@ -780,6 +789,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...addDirs.flatMap((dir) => ["--add-dir", dir]),
     ],
     cwd: input.cwd,
     env: antigravityEnvironment(

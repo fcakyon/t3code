@@ -74,6 +74,7 @@ import {
   OPEN_MODEL_ACCESS_RELEASE,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
+import { resolveGitWorktreeCommonDirectory } from "../acp/AntigravityClientFiles.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import {
@@ -605,6 +606,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      extraRoots?: ReadonlyArray<string>,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -620,45 +622,60 @@ export const AntigravityDriver: ProviderDriver<
           detail: authConfigIssue,
         });
       }
+      const candidateRoots = [
+        ...new Set([cwd, ...(extraRoots ?? [])].filter((dir) => dir.trim().length > 0)),
+      ];
       // Thread variables affect the child environment, while health and startup select the same provider executable.
-      const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderSetupError({
-              instanceId,
-              operation: "resolve",
-              detail: cause.detail,
-              cause,
-            }),
-        ),
+      const [executable, profile, resolvedCommonDirs] = yield* Effect.all(
+        [
+          installation.acquire(settings.binaryPath, processEnvironment).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "resolve",
+                  detail: cause.detail,
+                  cause,
+                }),
+            ),
+          ),
+          prepareAntigravityProfile({
+            profileDirectory,
+            baseEnv: processEnvironment,
+            auth,
+            userHome,
+            reuseMachineProfile: instanceId === "antigravity",
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.mapError((cause) =>
+              isNodeRuntimeUnavailableError(cause.cause)
+                ? new ProviderSetupError({
+                    instanceId,
+                    operation: "start",
+                    detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
+                    cause,
+                  })
+                : cause,
+            ),
+          ),
+          Effect.forEach(
+            candidateRoots,
+            (candidate) => resolveGitWorktreeCommonDirectory({ fileSystem, path, cwd: candidate }),
+            { concurrency: "unbounded" },
+          ),
+        ],
+        { concurrency: "unbounded" },
       );
-      const profile = yield* prepareAntigravityProfile({
-        profileDirectory,
-        baseEnv: processEnvironment,
-        auth,
-        userHome,
-        reuseMachineProfile: instanceId === "antigravity",
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.mapError((cause) =>
-          isNodeRuntimeUnavailableError(cause.cause)
-            ? new ProviderSetupError({
-                instanceId,
-                operation: "start",
-                detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
-                cause,
-              })
-            : cause,
-        ),
-      );
+      const addDirs = resolvedCommonDirs.filter((dir): dir is string => dir !== undefined);
       return {
         executable,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
           profile,
           cwd,
+          addDirs,
           baseEnv,
           auth,
         }),
@@ -731,6 +748,7 @@ export const AntigravityDriver: ProviderDriver<
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        runtimeInput.extraRoots,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

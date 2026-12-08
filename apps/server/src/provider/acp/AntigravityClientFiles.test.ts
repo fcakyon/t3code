@@ -12,6 +12,7 @@ import {
   type ClientFileRoot,
   type VerifiedClientFileRoot,
   readAntigravityClientTextFile,
+  resolveGitWorktreeCommonDirectory,
   resolveGitWorktreeDirectory,
 } from "./AntigravityClientFiles.ts";
 
@@ -146,9 +147,14 @@ it.layer(NodeServices.layer)("AntigravityClientFiles", (it) => {
       yield* fileSystem.makeDirectory(attachments);
       yield* runGit("init", "-qb", "main", nestedRepo);
       yield* fileSystem.makeDirectory(subdirectory, { recursive: true });
+      const realCommonDir = yield* fileSystem.realPath(path.join(repo, ".git"));
       for (const cwd of [worktree, subdirectory]) {
         const { worktreeGitDir, roots } = yield* rootsFor(fileSystem, cwd, attachments);
         assert.equal(worktreeGitDir?.path, gitDir);
+        assert.equal(
+          yield* resolveGitWorktreeCommonDirectory({ fileSystem, path, cwd }),
+          realCommonDir,
+        );
         const head = yield* readWith(fileSystem, path, roots, path.join(gitDir, "HEAD"));
         assert.equal(head.content, "ref: refs/heads/linked\n");
         yield* assertOutside(fileSystem, path, roots, path.join(repo, ".git", "config"));
@@ -161,6 +167,7 @@ it.layer(NodeServices.layer)("AntigravityClientFiles", (it) => {
         const cwd = path.join(boundary, "src");
         yield* fileSystem.makeDirectory(cwd);
         assert.isUndefined(yield* resolveGitWorktreeDirectory({ fileSystem, path, cwd }));
+        assert.isUndefined(yield* resolveGitWorktreeCommonDirectory({ fileSystem, path, cwd }));
       }
     }),
   );
@@ -193,6 +200,10 @@ it.layer(NodeServices.layer)("AntigravityClientFiles", (it) => {
       for (const cwd of [symlinked, hardlinked]) {
         const { worktreeGitDir, roots } = yield* rootsFor(fileSystem, cwd, attachments);
         assert.isUndefined(worktreeGitDir, cwd);
+        assert.isUndefined(
+          yield* resolveGitWorktreeCommonDirectory({ fileSystem, path, cwd }),
+          cwd,
+        );
         yield* assertOutside(fileSystem, path, roots, headA);
       }
     }),

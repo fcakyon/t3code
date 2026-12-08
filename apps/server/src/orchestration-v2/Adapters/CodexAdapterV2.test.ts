@@ -697,7 +697,7 @@ function codexReplayPreamble(input: {
   readonly interactionMode?: "plan" | "default";
   readonly turnPolicy?: Pick<
     typeof CodexClient.V2TurnStartParams.Type,
-    "approvalPolicy" | "sandboxPolicy"
+    "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy"
   >;
 }): Array<CodexReplay.CodexAppServerReplayEntry> {
   return [
@@ -885,11 +885,13 @@ function withConfigReadBeforeTurnStart(
           namedThreads.add(params.threadId);
           exchanges.push(["thread/name/set", { threadId: params.threadId, name: threadName }, {}]);
         }
-        exchanges.push([
-          "config/read",
-          { cwd: params.cwd, includeLayers: false },
-          { config: {}, origins: {} },
-        ]);
+        if (transcriptReads > 0) transcriptReads -= 1;
+        else
+          exchanges.push([
+            "config/read",
+            { cwd: params.cwd, includeLayers: false },
+            { config: {}, origins: {} },
+          ]);
       }
       for (const [method, requestParams, response] of exchanges) {
         const id = frame.id + offset;
@@ -946,7 +948,9 @@ function withReplayRequestId(
   entry: CodexReplay.CodexAppServerReplayEntry,
   id: number,
 ): CodexReplay.CodexAppServerReplayEntry {
-  return entry.type !== "runtime_exit" && Predicate.isObject(entry.frame)
+  return entry.type !== "runtime_exit" &&
+    Predicate.isObject(entry.frame) &&
+    typeof entry.frame.id === "number"
     ? { ...entry, frame: { ...entry.frame, id } }
     : entry;
 }
@@ -1491,6 +1495,129 @@ describe("CodexAdapterV2 session initialize", () => {
       if (Option.isSome(settled)) {
         assert.isTrue(failedOnDeadline(settled.value), "startTurn did not fail on the deadline");
       }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("reuses the last good config for a cwd when a turn config/read fails", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "cached-config-thread";
+      const nativeTurnId = "cached-config-turn";
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "Hello",
+        turnPolicy: {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandboxPolicy: {
+            type: "workspaceWrite",
+            networkAccess: true,
+            writableRoots: ["/shared"],
+          },
+        },
+      });
+      const session = yield* openReplaySession(
+        makeCodexReplayTranscript({
+          scenario: "cached-config-fallback",
+          entries: [
+            ...preamble.slice(0, 3),
+            {
+              type: "expect_outbound",
+              label: "config/read",
+              frame: {
+                id: 2,
+                method: "config/read",
+                params: { cwd: "/workspace", includeLayers: false },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "config/read",
+              frame: {
+                id: 2,
+                result: {
+                  config: {
+                    sandbox_workspace_write: {
+                      network_access: true,
+                      writable_roots: ["/shared"],
+                    },
+                  },
+                  origins: {},
+                },
+              },
+            },
+            ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+            {
+              type: "expect_outbound",
+              label: "thread/name/set",
+              frame: {
+                id: 4,
+                method: "thread/name/set",
+                params: { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/name/set",
+              frame: { id: 4, result: {} },
+            },
+            {
+              type: "expect_outbound",
+              label: "config/read",
+              frame: {
+                id: 5,
+                method: "config/read",
+                params: { cwd: "/workspace", includeLayers: false },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "config/read",
+              frame: { id: 5, error: { code: -32603, message: "transient read error" } },
+            },
+            ...preamble.slice(5).map((entry) => withReplayRequestId(entry, 6)),
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const threadId = ThreadId.make("thread-cached-config");
+      const providerThread = yield* session.ensureThread(threadId);
+      const terminal = yield* session.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* session.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId,
+          providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("cached-config-attempt"),
+          text: "Hello",
+        }),
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" },
+      });
+      yield* Fiber.join(terminal);
     }).pipe(
       Effect.scoped,
       Effect.provide(

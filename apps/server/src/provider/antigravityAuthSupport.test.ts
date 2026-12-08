@@ -98,6 +98,32 @@ describe("Antigravity process environment", () => {
         ELECTRON_RUN_AS_NODE: "1",
       },
     });
+
+    const spawnWithAddDirs = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile,
+      cwd: "/project",
+      addDirs: [
+        "",
+        "   ",
+        "/repo with space /.git",
+        "/project",
+        "/repo with space /.git",
+        "/extra/.git",
+      ],
+      baseEnv,
+    });
+    expect(spawnWithAddDirs.args).toEqual([
+      "acp",
+      "--gemini-dir",
+      profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+      "--add-dir",
+      "/repo with space /.git",
+      "--add-dir",
+      "/extra/.git",
+    ]);
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {
@@ -679,6 +705,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           enableTerminalSandbox: true,
           permissions: { allow: ["command(gh repo view)"] },
           toolPermission: "proceed-in-sandbox",
+          allowNonWorkspaceAccess: true,
+          sandboxProxy: { allow: ["api.github.com"] },
           auth: { type: "agent-platform" },
         }),
       );
@@ -693,13 +721,20 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const tokenPath = path.join(profile.acpDirectory, tokenName);
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
-        enableTerminalSandbox: true,
         permissions: { allow: ["command(gh repo view)"] },
-        toolPermission: "proceed-in-sandbox",
+        allowNonWorkspaceAccess: true,
+        sandboxProxy: { allow: ["api.github.com"] },
       });
       expect(yield* fs.readFileString(tokenPath)).toBe("machine-test-sign-in");
 
-      yield* fs.writeFileString(settingsPath, JSON.stringify({ localPreference: true }));
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({
+          localPreference: true,
+          enableTerminalSandbox: true,
+          toolPermission: "proceed-in-sandbox",
+        }),
+      );
       yield* fs.writeFileString(
         machineSettings,
         JSON.stringify({ permissions: { deny: ["command(gh)"] } }),
@@ -759,9 +794,27 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
+      yield* prepareAntigravityProfile({
+        profileDirectory: temporaryDirectory,
+        auth: {
+          authMethod: "gemini-api-key",
+          apiKey: "gemini-secret",
+          gcpProject: "",
+          gcpLocation: "",
+        },
+      });
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({
+          localPreference: true,
+          enableTerminalSandbox: true,
+          toolPermission: "proceed-in-sandbox",
+        }),
+      );
       yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
+        localPreference: true,
       });
     }),
   );

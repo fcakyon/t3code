@@ -580,6 +580,58 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               .map((request) => request.params?.value),
           ).toEqual(["default"]);
         }
+
+        const worktreeRoot = yield* h.fs.realPath(
+          yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-wt-" }),
+        );
+        const worktree = h.path.join(worktreeRoot, "checkout");
+        const extraWorktree = h.path.join(worktreeRoot, "extra-checkout");
+        const commonDir = h.path.join(worktreeRoot, "repo", ".git");
+        const extraCommonDir = h.path.join(worktreeRoot, "extra-repo", ".git");
+        for (const [checkout, sharedGit] of [
+          [worktree, commonDir],
+          [extraWorktree, extraCommonDir],
+        ] as const) {
+          const gitDir = h.path.join(sharedGit, "worktrees", "linked");
+          const dotGit = h.path.join(checkout, ".git");
+          yield* h.fs.makeDirectory(checkout);
+          yield* h.fs.makeDirectory(gitDir, { recursive: true });
+          yield* h.fs.writeFileString(dotGit, `gitdir: ${gitDir}\n`);
+          yield* h.fs.writeFileString(h.path.join(gitDir, "commondir"), "../..\n");
+          yield* h.fs.writeFileString(h.path.join(gitDir, "gitdir"), `${dotGit}\n`);
+        }
+        const wtThreadId = ThreadId.make("thread-antigravity-worktree-add-dir");
+        const wtPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "auto",
+          interactionMode: "default",
+          cwd: worktree,
+          workspace: {
+            folders: [{ name: "extra", path: extraWorktree, isGitRepository: true }],
+            extraRoots: [extraWorktree],
+          },
+        });
+        const wtSession = yield* h.instance.orchestrationAdapter.openSession({
+          threadId: wtThreadId,
+          providerSessionId: ProviderSessionId.make("provider-session-worktree-add-dir"),
+          modelSelection,
+          runtimePolicy: wtPolicy,
+        });
+        yield* wtSession.ensureThread({
+          threadId: wtThreadId,
+          modelSelection,
+          runtimePolicy: wtPolicy,
+        });
+        expect(h.launches.at(-1)?.args).toEqual([
+          "acp",
+          "--gemini-dir",
+          h.profileDirectory,
+          "--app-data-dir",
+          "antigravity-acp",
+          "--add-dir",
+          commonDir,
+          "--add-dir",
+          extraCommonDir,
+        ]);
       }),
   );
 

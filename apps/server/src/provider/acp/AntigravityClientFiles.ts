@@ -130,14 +130,7 @@ const isVerifiedRootIntact = Effect.fn("AntigravityClientFiles.isVerifiedRootInt
   Effect.orElseSucceed(() => false),
 );
 
-/**
- * Find the backing directory of the linked worktree containing `cwd`. Every pointer must be a
- * bounded single-line regular file, the backing directory must be registered under its common
- * directory's `worktrees`, and its `gitdir` backlink must name this exact `.git` file.
- */
-export const resolveGitWorktreeDirectory = Effect.fn(
-  "AntigravityClientFiles.resolveGitWorktreeDirectory",
-)(
+const resolveVerifiedGitWorktree = Effect.fn("AntigravityClientFiles.resolveVerifiedGitWorktree")(
   function* (input: {
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
@@ -203,12 +196,46 @@ export const resolveGitWorktreeDirectory = Effect.fn(
         return undefined;
       }
 
-      const root: VerifiedClientFileRoot = { path: gitDirectory, identity: gitDirIdentity };
-      return (yield* isVerifiedRootIntact(fileSystem, root)) ? root : undefined;
+      const gitDirectoryRoot: VerifiedClientFileRoot = {
+        path: gitDirectory,
+        identity: gitDirIdentity,
+      };
+      return (yield* isVerifiedRootIntact(fileSystem, gitDirectoryRoot))
+        ? { gitDirectory: gitDirectoryRoot, commonDirectory: realCommonDir }
+        : undefined;
     }
   },
   Effect.orElseSucceed(() => undefined),
 );
+
+/**
+ * Find the backing directory of the linked worktree containing `cwd`. Every pointer must be a
+ * bounded single-line regular file, the backing directory must be registered under its common
+ * directory's `worktrees`, and its `gitdir` backlink must name this exact `.git` file.
+ */
+export const resolveGitWorktreeDirectory = Effect.fn(
+  "AntigravityClientFiles.resolveGitWorktreeDirectory",
+)(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly cwd: string | null | undefined;
+}) {
+  return (yield* resolveVerifiedGitWorktree(input))?.gitDirectory;
+});
+
+/**
+ * Find the verified shared `.git` directory of the linked worktree containing `cwd`, so sandboxed
+ * CLI commands (like `git status`) can inspect refs and objects outside the worktree checkout.
+ */
+export const resolveGitWorktreeCommonDirectory = Effect.fn(
+  "AntigravityClientFiles.resolveGitWorktreeCommonDirectory",
+)(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly cwd: string | null | undefined;
+}) {
+  return (yield* resolveVerifiedGitWorktree(input))?.commonDirectory;
+});
 
 function isInsideRoot(path: Path.Path, root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);

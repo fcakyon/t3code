@@ -2486,21 +2486,52 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 },
               }),
             );
+        // Preserve only the fields turns/threads read per cwd so transient config/read errors do not drop sandbox_workspace_write.
+        interface CachedCodexSessionConfig {
+          readonly stdioMcpServers: ReadonlyArray<string>;
+          readonly turnConfig: Pick<
+            CodexSchema.V2ConfigReadResponse__Config,
+            "model_reasoning_summary" | "sandbox_workspace_write"
+          >;
+        }
+        const lastGoodConfigByCwd = new Map<string, CachedCodexSessionConfig>();
+        const requestSessionConfig = (cwd: string | null | undefined) => {
+          const key = cwd ?? "";
+          return client
+            .request("config/read", {
+              ...(cwd == null ? {} : { cwd }),
+              includeLayers: false,
+            })
+            .pipe(
+              Effect.map((response) => {
+                const cached: CachedCodexSessionConfig = {
+                  stdioMcpServers: codexStdioMcpServerNames(response.config.mcp_servers),
+                  turnConfig: {
+                    ...(response.config.model_reasoning_summary === undefined
+                      ? {}
+                      : { model_reasoning_summary: response.config.model_reasoning_summary }),
+                    ...(response.config.sandbox_workspace_write === undefined
+                      ? {}
+                      : { sandbox_workspace_write: response.config.sandbox_workspace_write }),
+                  },
+                };
+                lastGoodConfigByCwd.set(key, cached);
+                return cached;
+              }),
+              Effect.catch(() =>
+                Effect.logDebug("Codex config read failed.").pipe(
+                  Effect.as(lastGoodConfigByCwd.get(key)),
+                ),
+              ),
+            );
+        };
+        const readSessionConfig = (cwd: string | null | undefined) =>
+          requestSessionConfig(cwd).pipe(withAppServerDeadline("config/read"));
         // Read per thread: a workspace's project config can add its own servers.
         const readStdioMcpServers = (cwd: string | null | undefined) =>
           ensureInitialized.pipe(
-            Effect.andThen(
-              client.request("config/read", {
-                ...(cwd == null ? {} : { cwd }),
-                includeLayers: false,
-              }),
-            ),
-            Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
-            Effect.catch(() =>
-              Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as<ReadonlyArray<string>>([]),
-              ),
-            ),
+            Effect.andThen(requestSessionConfig(cwd)),
+            Effect.map((cached) => cached?.stdioMcpServers ?? []),
             withAppServerDeadline("config/read"),
           );
         const now = yield* DateTime.now;
@@ -8557,17 +8588,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const config = yield* client
-              .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-              .pipe(
-                Effect.map((response) => response.config),
-                Effect.catch(() =>
-                  Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
-                ),
-                withAppServerDeadline("config/read"),
-              );
-            const stdioMcpServers =
-              config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
+            const cachedConfig = yield* readSessionConfig(turnInput.runtimePolicy.cwd);
+            const config = cachedConfig?.turnConfig;
+            const stdioMcpServers = cachedConfig?.stdioMcpServers;
             const pinned = pinnedStdioMcpServers.get(threadId);
             if (
               stdioMcpServers !== undefined &&
