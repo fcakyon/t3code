@@ -928,6 +928,7 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly addDirs?: ReadonlyArray<string> | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
+  readonly logFile?: string | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   const addDirs = [
     ...new Set((input.addDirs ?? []).filter((dir) => dir.trim().length > 0 && dir !== input.cwd)),
@@ -942,6 +943,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
       ...addDirs.flatMap((dir) => ["--add-dir", dir]),
+      ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
     env: antigravityEnvironment(
