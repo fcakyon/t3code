@@ -30,7 +30,7 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 ## Codex
 
 - fix: Preserve Codex's configured `workspace-write` sandbox in Auto and Auto-accept-edits, and cache the last successful `config/read` per session `cwd` against transient failures ([#13987](https://github.com/pingdotgg/t3code/issues/13987), [PR #35449](https://github.com/pingdotgg/t3code/pull/35449)).
-- fix: Restore Codex child status, turns, and messages when a child resumes after a server restart ([PR #22837](https://github.com/pingdotgg/t3code/pull/22837)).
+- fix: Restore Codex child status, turns, and messages when a child resumes after a server restart or idle session release ([#51809](https://github.com/pingdotgg/t3code/issues/51809), [PR #22837](https://github.com/pingdotgg/t3code/pull/22837)).
 
 ## Usage, MCP & other providers
 
