@@ -24,8 +24,8 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 
 ## Approvals & UI
 
-- fix: Show action summary and expandable command and working directory in Antigravity shell approvals across web and React Native, including ID-only requests ([PR #39070](https://github.com/pingdotgg/t3code/pull/39070)).
-- fix: Show file paths (including Kiro turn reviews), proposed diffs, and workspace approval reasons in file-change approvals on web and React Native, preserving filenames when truncating web paths (related upstream [PR #42047](https://github.com/pingdotgg/t3code/pull/42047), [PR #43334](https://github.com/pingdotgg/t3code/pull/43334)).
+- fix: Show action summary and expandable command and working directory in Antigravity shell approvals across web and React Native ([PR #39070](https://github.com/pingdotgg/t3code/pull/39070)).
+- fix: Show proposed Antigravity edits and workspace approval reasons on web and React Native, preserve filenames when truncating web paths, and apply workspace policy to Kiro turn-review paths ([PR #42047](https://github.com/pingdotgg/t3code/pull/42047), [PR #43334](https://github.com/pingdotgg/t3code/pull/43334)).
 - fix: Format Antigravity MCP approvals (direct, `call_mcp_tool` proxy, unwrapped/malformed `t3-code` `tool_call`, `_meta.is_mcp_tool_call`) with `<server>.<tool>`, bounded head+tail JSON arguments, `appName`, optional `commandSummary`, and `"permission"` request kind across web and mobile, inheriting tracked `_meta` on ID-only requests ([#47766](https://github.com/pingdotgg/t3code/issues/47766), [PR #47775](https://github.com/pingdotgg/t3code/pull/47775), [PR #49825](https://github.com/pingdotgg/t3code/pull/49825), [PR #49833](https://github.com/pingdotgg/t3code/pull/49833)).
 
 ## Codex

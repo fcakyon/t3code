@@ -49,15 +49,14 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks, commandSummary } = props.approval;
   const files = props.approval.files ?? [];
-  const isDiff = Boolean(props.approval.detail && isUnifiedDiffText(props.approval.detail));
   const hasCollapsibleDetail = Boolean(
     !pushHooks && props.approval.detail && (commandSummary || files.length > 0),
   );
   const [showDetail, setShowDetail] = useState(false);
-  const detail =
-    !pushHooks && (!hasCollapsibleDetail || showDetail) && props.approval.detail
-      ? approvalTextParts(props.approval.detail)
-      : null;
+  const detailText =
+    !pushHooks && (!hasCollapsibleDetail || showDetail) ? props.approval.detail : undefined;
+  const detail = detailText ? approvalTextParts(detailText) : null;
+  const isDiff = detailText ? isUnifiedDiffText(detailText) : false;
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
@@ -128,25 +127,23 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           ))}
         </View>
       ) : detail ? (
-        detail.hiddenLength > 0 ? (
-          <>
-            <ApprovalTextScroll parts={detail.parts} monospace={isDiff} />
-            <Text className="font-sans text-xs leading-normal text-warning-foreground">
-              {gt`${plural(
-                { count: detail.hiddenLength },
-                {
-                  one: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} character in the middle is not shown.`,
-                  other: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} characters in the middle are not shown.`,
-                },
-              )} The text ends with:`}
-            </Text>
-            <ApprovalTextScroll parts={detail.tail} monospace={isDiff} fromEnd />
-          </>
-        ) : hasCollapsibleDetail || isDiff ? (
+        <>
           <ApprovalTextScroll parts={detail.parts} monospace={isDiff} />
-        ) : (
-          <ApprovalTextParts parts={detail.parts} monospace={isDiff} />
-        )
+          {detail.hiddenLength > 0 ? (
+            <>
+              <Text className="font-sans text-xs leading-normal text-warning-foreground">
+                {gt`${plural(
+                  { count: detail.hiddenLength },
+                  {
+                    one: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} character in the middle is not shown.`,
+                    other: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} characters in the middle are not shown.`,
+                  },
+                )} The text ends with:`}
+              </Text>
+              <ApprovalTextScroll parts={detail.tail} monospace={isDiff} fromEnd />
+            </>
+          ) : null}
+        </>
       ) : null}
       {props.approval.reason ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
@@ -208,8 +205,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
 }
 
 /**
- * One end of text too long to show in full, in a box that scrolls on its own, so the note, the
- * other end and the buttons stay within reach. The end opens on its last line.
+ * Approval text in a height-capped box that scrolls on its own, so long prompts never push
+ * the approval buttons off-screen. When `fromEnd` is set, the box opens on its last line.
  */
 function ApprovalTextScroll(props: {
   readonly parts: ReadonlyArray<ApprovalTextPart>;
@@ -220,8 +217,9 @@ function ApprovalTextScroll(props: {
   return (
     <ScrollView
       ref={box}
-      className="max-h-40"
+      className="max-h-40 grow-0"
       nestedScrollEnabled
+      alwaysBounceVertical={false}
       onContentSizeChange={
         props.fromEnd ? () => box.current?.scrollToEnd({ animated: false }) : undefined
       }

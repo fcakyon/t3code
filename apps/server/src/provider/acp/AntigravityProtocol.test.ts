@@ -9,10 +9,11 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
 import {
+  extractAntigravityCommand,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   antigravityApprovalOptions,
-  antigravityCommandApproval,
+  antigravityApprovalPresentation,
   antigravityNormalizePermissionRequest,
   antigravitySubagentOutput,
   antigravityToolOutlivesPrompt,
@@ -26,11 +27,17 @@ import {
 } from "./AntigravityProtocol.ts";
 import {
   mergeToolCallState,
+  parsePermissionRequest,
   parseSessionUpdateEvent,
+  withTrackedPermissionToolCall,
 } from "@t3tools/provider-acp/server/runtimeModel";
 import { acpToolCallDiffPatch } from "@t3tools/provider-acp/server/adapter";
 import { acpChangedPathsOfToolCall } from "@t3tools/provider-acp/server/clientPolicy";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
+
+function presentAntigravityApproval(request: EffectAcpSchema.RequestPermissionRequest) {
+  return antigravityApprovalPresentation(request, parsePermissionRequest(request));
+}
 
 const isSessionNotification = Schema.is(AcpWireSchema.SessionNotification);
 
@@ -155,7 +162,7 @@ describe("Antigravity permissions and questions", () => {
     "keeps the command visible when the native summary cannot serve as a heading",
     (toolSummary) => {
       expect(
-        antigravityCommandApproval({
+        presentAntigravityApproval({
           ...permissionRequest,
           toolCall: {
             ...permissionRequest.toolCall,
@@ -198,6 +205,252 @@ describe("Antigravity permissions and questions", () => {
       { decision: "cancel", label: "Cancel" },
     ]);
     expect(antigravityApprovalOptions(permissionRequest)[1]).not.toHaveProperty("warning");
+  });
+
+  it("extracts Antigravity native command and file-path approval prompts verbatim", () => {
+    const longCommand = `echo start\n${"# padding\n".repeat(1_000)}echo end`;
+    const present = (toolCall: EffectAcpSchema.ToolCallUpdate) => {
+      const request = {
+        ...permissionRequest,
+        toolCall,
+      } satisfies EffectAcpSchema.RequestPermissionRequest;
+      return antigravityApprovalPresentation(request, parsePermissionRequest(request));
+    };
+
+    expect(
+      present({
+        toolCallId: "cmd-1",
+        kind: "execute",
+        title: "Run command",
+        rawInput: { CommandLine: " ", command_line: "git status --short\r", cwd: null },
+      }),
+    ).toEqual({ prompt: "git status --short\r" });
+
+    expect(
+      present({
+        toolCallId: "cmd-long",
+        kind: "execute",
+        title: "Run command",
+        rawInput: { CommandLine: longCommand },
+      }),
+    ).toEqual({ prompt: longCommand });
+
+    expect(
+      present({
+        toolCallId: "edit-native",
+        kind: "edit",
+        title: "Run write_to_file?",
+        rawInput: { TargetFile: "/repo/src/app.ts" },
+      }),
+    ).toEqual({ prompt: "/repo/src/app.ts" });
+
+    expect(
+      present({
+        toolCallId: "edit-standard",
+        kind: "edit",
+        title: "Run edit_file?",
+        locations: [{ path: "/repo/src/a.ts" }],
+        rawInput: { TargetFile: "/repo/src/a.ts" },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      present({
+        toolCallId: "read-native",
+        kind: "read",
+        title: "Run view_file?",
+        rawInput: { AbsolutePath: "/repo/README.md" },
+      }),
+    ).toEqual({ prompt: "Read /repo/README.md" });
+
+    expect(
+      present({
+        toolCallId: "read-native-edges",
+        kind: "read",
+        title: "Run view_file?",
+        rawInput: { AbsolutePath: "/repo/README.md \r" },
+      }),
+    ).toEqual({ prompt: "Read /repo/README.md \r" });
+
+    const trackedLong = normalizeAntigravityToolCall(
+      parseToolUpdate(
+        normalizeAntigravitySessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-long-id-only",
+            kind: "execute",
+            status: "pending",
+            title: "Run command",
+            rawInput: { CommandLine: longCommand },
+          },
+        }),
+      ).toolCall,
+    );
+    expect((trackedLong.data.rawInput as { CommandLine: string }).CommandLine).toContain(
+      "[Command truncated]",
+    );
+    const idOnlyLongRequest = withTrackedPermissionToolCall(
+      {
+        ...permissionRequest,
+        toolCall: { toolCallId: "cmd-long-id-only" },
+      },
+      trackedLong,
+    );
+    expect(
+      antigravityApprovalPresentation(
+        idOnlyLongRequest,
+        parsePermissionRequest(idOnlyLongRequest),
+        trackedLong,
+      ),
+    ).toEqual({ prompt: longCommand });
+
+    const trackedLongUpdated = normalizeAntigravityToolCall(
+      mergeToolCallState(
+        trackedLong,
+        parseToolUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "cmd-long-id-only",
+            status: "in_progress",
+          },
+        }).toolCall,
+      ),
+    );
+    const idOnlyLongUpdatedRequest = withTrackedPermissionToolCall(
+      {
+        ...permissionRequest,
+        toolCall: { toolCallId: "cmd-long-id-only" },
+      },
+      trackedLongUpdated,
+    );
+    expect(
+      antigravityApprovalPresentation(
+        idOnlyLongUpdatedRequest,
+        parsePermissionRequest(idOnlyLongUpdatedRequest),
+        trackedLongUpdated,
+      ),
+    ).toEqual({ prompt: longCommand });
+
+    const trackedClearedInitial = normalizeAntigravityToolCall(
+      parseToolUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-cleared-id-only",
+          kind: "execute",
+          status: "pending",
+          title: "Run command",
+          rawInput: { CommandLine: "git status" },
+        },
+      }).toolCall,
+    );
+    const trackedCleared = normalizeAntigravityToolCall(
+      mergeToolCallState(
+        trackedClearedInitial,
+        parseToolUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "cmd-cleared-id-only",
+            rawInput: null,
+          },
+        }).toolCall,
+      ),
+    );
+    expect(trackedCleared.command).toBe("git status");
+    expect(trackedCleared.approvalCommand).toBeUndefined();
+    const idOnlyClearedRequest = withTrackedPermissionToolCall(
+      {
+        ...permissionRequest,
+        toolCall: { toolCallId: "cmd-cleared-id-only", title: "Approve operation" },
+      },
+      trackedCleared,
+    );
+    const parsedClearedRequest = parsePermissionRequest(idOnlyClearedRequest);
+    expect(
+      antigravityApprovalPresentation(idOnlyClearedRequest, parsedClearedRequest, trackedCleared),
+    ).toBeUndefined();
+    expect(parsedClearedRequest.detail).toBe("Approve operation");
+
+    // An intervening tool_call_update that replaces rawInput without a command must clear approvalCommand.
+    const trackedReplacedInput = normalizeAntigravityToolCall(
+      mergeToolCallState(
+        trackedClearedInitial,
+        parseToolUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "cmd-cleared-id-only",
+            kind: "edit",
+            rawInput: { TargetFile: "/repo/src/replaced.ts" },
+          },
+        }).toolCall,
+      ),
+    );
+    expect(trackedReplacedInput.approvalCommand).toBeUndefined();
+    const idOnlyReplacedRequest = withTrackedPermissionToolCall(
+      {
+        ...permissionRequest,
+        toolCall: { toolCallId: "cmd-cleared-id-only" },
+      },
+      trackedReplacedInput,
+    );
+    expect(
+      antigravityApprovalPresentation(
+        idOnlyReplacedRequest,
+        parsePermissionRequest(idOnlyReplacedRequest),
+        trackedReplacedInput,
+      ),
+    ).toEqual({ prompt: "/repo/src/replaced.ts" });
+
+    // Explicit non-null rawInput on the permission request must not fall back to stale tracked.approvalCommand.
+    const explicitNonCommandRequest = withTrackedPermissionToolCall(
+      {
+        ...permissionRequest,
+        toolCall: {
+          toolCallId: "cmd-cleared-id-only",
+          kind: "edit",
+          title: "Run write_to_file?",
+          rawInput: { TargetFile: "/repo/src/explicit.ts" },
+        },
+      },
+      trackedClearedInitial,
+    );
+    expect(
+      antigravityApprovalPresentation(
+        explicitNonCommandRequest,
+        parsePermissionRequest(explicitNonCommandRequest),
+        trackedClearedInitial,
+      ),
+    ).toEqual({ prompt: "/repo/src/explicit.ts" });
+
+    // Non-blank ACP v2 subject.command takes precedence over tracked.approvalCommand and native rawInput.
+    const subjectCommandRequest: EffectAcpSchema.RequestPermissionRequest = {
+      ...permissionRequest,
+      subject: { type: "command", command: "git diff --stat", cwd: "/repo" },
+      toolCall: {
+        toolCallId: "cmd-cleared-id-only",
+        kind: "execute",
+        rawInput: { CommandLine: "git status" },
+      },
+    };
+    const parsedSubjectCommand = parsePermissionRequest(subjectCommandRequest);
+    expect(
+      antigravityApprovalPresentation(
+        subjectCommandRequest,
+        parsedSubjectCommand,
+        trackedClearedInitial,
+      ),
+    ).toBeUndefined();
+    expect(parsedSubjectCommand.detail).toBe("git diff --stat");
+
+    expect(
+      extractAntigravityCommand({
+        data: { rawInput: { CommandLine: "  ", commandLine: "ls -la" } },
+      }),
+    ).toBe("ls -la");
   });
 
   it("routes the captured native question to single-choice input, not approval", () => {
@@ -1087,7 +1340,7 @@ describe("antigravity approval normalization and presentation", () => {
   });
 
   it("extracts edit diffs, write previews, and keeps prompt alongside non-execute toolSummary", () => {
-    const diffApproval = antigravityCommandApproval({
+    const diffApproval = presentAntigravityApproval({
       sessionId: "session-1",
       options: [],
       toolCall: {
@@ -1103,7 +1356,7 @@ describe("antigravity approval normalization and presentation", () => {
     expect(diffApproval?.prompt).toContain("-one");
     expect(diffApproval?.prompt).toContain("+two");
 
-    const writeApproval = antigravityCommandApproval({
+    const writeApproval = presentAntigravityApproval({
       sessionId: "session-1",
       options: [],
       toolCall: {
@@ -1120,7 +1373,7 @@ describe("antigravity approval normalization and presentation", () => {
       "Write replaces /tmp/nonexistent-antigravity-write.ts with:\nexport const x = 1;\n",
     );
 
-    const readApproval = antigravityCommandApproval({
+    const readApproval = presentAntigravityApproval({
       sessionId: "session-1",
       options: [],
       toolCall: {
@@ -1203,7 +1456,7 @@ describe("antigravity approval normalization and presentation", () => {
   });
 
   it("bounds oversized Write previews once and falls back when a whole-file patch has no hunks", () => {
-    const oversizedWrite = antigravityCommandApproval({
+    const oversizedWrite = presentAntigravityApproval({
       sessionId: "session-1",
       options: [],
       toolCall: {
@@ -1218,15 +1471,15 @@ describe("antigravity approval normalization and presentation", () => {
         },
       },
     });
-    expect(oversizedWrite?.prompt.length).toBeLessThanOrEqual(32_768);
-    expect(oversizedWrite?.prompt.match(/more characters are not shown/g)?.length).toBe(1);
+    expect(oversizedWrite?.prompt?.length).toBeLessThanOrEqual(32_768);
+    expect(oversizedWrite?.prompt?.match(/more characters are not shown/g)?.length).toBe(1);
 
     const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ag-write-fallback-"));
     try {
       const filePath = NodePath.join(tempDir, "same.ts");
       const content = "export const unchanged = true;\n";
       NodeFS.writeFileSync(filePath, content, "utf8");
-      const unchangedWrite = antigravityCommandApproval({
+      const unchangedWrite = presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1247,7 +1500,7 @@ describe("antigravity approval normalization and presentation", () => {
 
   it("formats proxied, direct, unwrapped, and _meta MCP permission approvals with bounded head+tail args", () => {
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1270,7 +1523,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1291,7 +1544,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1312,7 +1565,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1334,7 +1587,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1351,7 +1604,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1369,7 +1622,7 @@ describe("antigravity approval normalization and presentation", () => {
     });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         _meta: { is_mcp_tool_call: true },
@@ -1386,7 +1639,7 @@ describe("antigravity approval normalization and presentation", () => {
       prompt: 'alim.meeting_read\n{\n  "meeting_id": "m-1"\n}',
     });
 
-    const oversized = antigravityCommandApproval({
+    const oversized = presentAntigravityApproval({
       sessionId: "session-1",
       options: [],
       toolCall: {
@@ -1403,10 +1656,10 @@ describe("antigravity approval normalization and presentation", () => {
     expect(oversized?.prompt).toContain("HEAD_MARKER");
     expect(oversized?.prompt).toContain("[Arguments truncated]");
     expect(oversized?.prompt).toContain("TAIL_MARKER");
-    expect(oversized?.prompt.length).toBeLessThanOrEqual("slack.post_message\n".length + 4_000);
+    expect(oversized?.prompt?.length).toBeLessThanOrEqual("slack.post_message\n".length + 4_000);
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {
@@ -1419,7 +1672,7 @@ describe("antigravity approval normalization and presentation", () => {
     ).toEqual({ prompt: "echo not-mcp" });
 
     expect(
-      antigravityCommandApproval({
+      presentAntigravityApproval({
         sessionId: "session-1",
         options: [],
         toolCall: {

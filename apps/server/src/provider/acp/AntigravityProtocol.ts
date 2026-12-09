@@ -26,12 +26,14 @@ import {
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type {
   AcpAdapterV2Flavor,
+  AcpApprovalPresentation,
   AcpPromptSteerBoundary,
 } from "@t3tools/provider-acp/server/adapter";
 import { parseElicitationForm } from "@t3tools/provider-acp/server/elicitationForm";
 import {
   extractMcpToolCallIdentity,
-  parsePermissionRequest,
+  extractPermissionFilePaths,
+  type AcpPermissionRequest,
   summaryContainsCompletePath,
   type AcpToolCallState,
 } from "@t3tools/provider-acp/server/runtimeModel";
@@ -629,6 +631,30 @@ function withSentRawInputPaths(sent: unknown, bounded: unknown): unknown {
   return { ...bounded, ...paths };
 }
 
+/** Keeps an in-flight command untruncated until `normalizeAntigravityToolCall` saves it for approval cards. */
+function withSentPendingCommand(
+  sent: unknown,
+  bounded: unknown,
+  status: EffectAcpSchema.ToolCallStatus | null | undefined,
+): unknown {
+  if (
+    status === "completed" ||
+    status === "failed" ||
+    !Predicate.isObject(sent) ||
+    !Predicate.isObject(bounded)
+  ) {
+    return bounded;
+  }
+  const command = firstNonBlankString(sent, ANTIGRAVITY_COMMAND_INPUT_KEYS);
+  if (command === undefined) return bounded;
+  for (const key of ANTIGRAVITY_COMMAND_INPUT_KEYS) {
+    if (sent[key] === command) {
+      return bounded[key] === command ? bounded : { ...bounded, [key]: command };
+    }
+  }
+  return bounded;
+}
+
 export function normalizeAntigravitySessionUpdate(
   notification: EffectAcpSchema.SessionNotification,
 ): EffectAcpSchema.SessionNotification {
@@ -667,9 +693,13 @@ export function normalizeAntigravitySessionUpdate(
       ...(typeof update.title === "string" ? { title: boundText(update.title) } : {}),
       ...(update.rawInput !== undefined
         ? {
-            rawInput: withSentRawInputPaths(
+            rawInput: withSentPendingCommand(
               update.rawInput,
-              sanitizeAntigravityToolPayload(withoutT3McpToolSummary(update)),
+              withSentRawInputPaths(
+                update.rawInput,
+                sanitizeAntigravityToolPayload(withoutT3McpToolSummary(update)),
+              ),
+              update.status,
             ),
           }
         : {}),
@@ -887,6 +917,44 @@ function extractAntigravityEditPath(data: Record<string, unknown>): string | und
   return undefined;
 }
 
+const ANTIGRAVITY_COMMAND_INPUT_KEYS = [
+  "CommandLine",
+  "command_line",
+  "commandLine",
+  "command",
+] as const;
+const ANTIGRAVITY_COMMAND_OUTPUT_KEYS = ["commandLine", "command_line"] as const;
+const ANTIGRAVITY_CWD_INPUT_KEYS = [
+  "Cwd",
+  "WorkingDirectory",
+  "working_dir",
+  "workingDir",
+  "cwd",
+] as const;
+const ANTIGRAVITY_EDIT_PATH_KEYS = [
+  "TargetFile",
+  "target_file",
+  "AbsolutePath",
+  "absolute_path",
+  "Path",
+] as const;
+const ANTIGRAVITY_READ_PATH_KEYS = [
+  "AbsolutePath",
+  "absolute_path",
+  "Path",
+  "File",
+  "DirectoryPath",
+] as const;
+
+function firstNonBlankString(record: unknown, keys: ReadonlyArray<string>): string | undefined {
+  if (!Predicate.isObject(record) || Array.isArray(record)) return undefined;
+  for (const key of keys) {
+    const value = (record as Record<string, unknown>)[key];
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return undefined;
+}
+
 /**
  * 1.5 runtimes announce `edit_file` already running, with its arguments and no diff. An edit
  * the file cannot place shows as an unplaced snippet.
@@ -912,19 +980,6 @@ function announcedEditDiff(
     oldText: edit.Target,
     newText: edit.Replacement,
     patch: isAntigravitySnippetPatch(text) ? { format: "snippet", text } : { text },
-  };
-}
-
-function antigravityCommandInput(rawInput: unknown) {
-  const input = Option.getOrUndefined(decodeNativeToolFields(rawInput));
-  return {
-    command: input?.CommandLine ?? input?.command_line ?? input?.commandLine ?? input?.command,
-    cwd:
-      input?.Cwd ??
-      input?.WorkingDirectory ??
-      input?.working_dir ??
-      input?.workingDir ??
-      input?.cwd,
   };
 }
 
@@ -1083,7 +1138,7 @@ function extractAntigravityMcpCall(request: EffectAcpSchema.RequestPermissionReq
     }
   | undefined {
   const { toolCall } = request;
-  if (antigravityCommandInput(toolCall.rawInput).command?.trim()) {
+  if (firstNonBlankString(toolCall.rawInput, ANTIGRAVITY_COMMAND_INPUT_KEYS) !== undefined) {
     return undefined;
   }
   const trimmedTitle = toolCall.title?.trim() ?? "";
@@ -1170,13 +1225,13 @@ export function antigravityNormalizePermissionRequest(
   const { toolCall } = request;
   if (extractAntigravityMcpCall(request) !== undefined) return request;
 
-  const { command } = antigravityCommandInput(toolCall.rawInput);
+  const command = firstNonBlankString(toolCall.rawInput, ANTIGRAVITY_COMMAND_INPUT_KEYS);
   const hasDiffContent =
     Array.isArray(toolCall.content) &&
     toolCall.content.some((entry) => Predicate.isObject(entry) && entry.type === "diff");
   const nextKind =
     toolCall.kind === undefined || toolCall.kind === "other"
-      ? command?.trim()
+      ? command !== undefined
         ? ("execute" as const)
         : hasDiffContent || isAntigravityEditLikeInput(toolCall.rawInput)
           ? ("edit" as const)
@@ -1341,25 +1396,74 @@ function formatAntigravityMcpApproval(
   };
 }
 
-export function antigravityCommandApproval(request: EffectAcpSchema.RequestPermissionRequest) {
+/** Extracts Antigravity's native command string verbatim, skipping blank aliases. */
+export function extractAntigravityCommand(
+  toolCall: Pick<AcpToolCallState, "command"> & {
+    readonly data: { readonly rawInput?: unknown; readonly rawOutput?: unknown };
+  },
+): string | undefined {
+  return (
+    firstNonBlankString(toolCall.data.rawInput, ANTIGRAVITY_COMMAND_INPUT_KEYS) ??
+    firstNonBlankString(toolCall.data.rawOutput, ANTIGRAVITY_COMMAND_OUTPUT_KEYS) ??
+    (typeof toolCall.command === "string" && toolCall.command.trim().length > 0
+      ? toolCall.command
+      : undefined)
+  );
+}
+
+function isBoundedCommand(candidate: string, full: string): boolean {
+  const marker = candidate.indexOf(COMMAND_LINE_TRUNCATED);
+  return (
+    marker >= 0 &&
+    full.length > candidate.length &&
+    full.startsWith(candidate.slice(0, marker)) &&
+    full.endsWith(candidate.slice(marker + COMMAND_LINE_TRUNCATED.length))
+  );
+}
+
+function isEmptyRecord(value: unknown): boolean {
+  return isPlainRecord(value) && Object.keys(value).length === 0;
+}
+
+export function antigravityApprovalPresentation(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  parsed: AcpPermissionRequest,
+  tracked?: AcpToolCallState,
+): AcpApprovalPresentation | undefined {
+  if (
+    request.subject?.type === "command" &&
+    typeof request.subject.command === "string" &&
+    request.subject.command.trim().length > 0
+  ) {
+    return undefined;
+  }
   const { toolCall } = request;
   const commandSummary = validAntigravityToolSummary(toolCall.rawInput);
-  if (toolCall.kind === "execute") {
-    const { command, cwd } = antigravityCommandInput(toolCall.rawInput);
-    if (!command?.trim()) return formatAntigravityMcpApproval(request, commandSummary);
-    return {
-      prompt: cwd?.trim() ? `${cwd}\n$ ${command}` : command,
-      ...(commandSummary !== undefined ? { commandSummary } : {}),
-    };
-  }
   const mcpApproval = formatAntigravityMcpApproval(request, commandSummary);
   if (mcpApproval !== undefined) return mcpApproval;
-  const isMutation =
-    toolCall.kind === "edit" || toolCall.kind === "delete" || toolCall.kind === "move";
+  const requestCommand = extractAntigravityCommand({
+    data: { rawInput: toolCall.rawInput, rawOutput: toolCall.rawOutput },
+  });
+  const requestHasExplicitRawInput =
+    toolCall.rawInput !== undefined && !isEmptyRecord(toolCall.rawInput);
+  const command =
+    tracked?.approvalCommand !== undefined &&
+    (requestCommand !== undefined
+      ? isBoundedCommand(requestCommand, tracked.approvalCommand)
+      : !requestHasExplicitRawInput)
+      ? tracked.approvalCommand
+      : requestCommand;
+  if (command !== undefined) {
+    const cwd = firstNonBlankString(toolCall.rawInput, ANTIGRAVITY_CWD_INPUT_KEYS);
+    return {
+      prompt: cwd === undefined ? command : `${cwd}\n$ ${command}`,
+      ...(commandSummary === undefined ? {} : { commandSummary }),
+    };
+  }
+  const isMutation = parsed.kind === "edit" || parsed.kind === "delete" || parsed.kind === "move";
   const paths = isMutation ? collectAntigravityApprovalPaths(toolCall) : [];
   const diffText = isMutation ? extractAntigravityApprovalDiff(toolCall, paths) : undefined;
   if (diffText !== undefined) {
-    const parsed = parsePermissionRequest(request);
     const needsHeader =
       parsed.detail !== undefined &&
       (isAntigravitySnippetPatch(diffText) ||
@@ -1368,29 +1472,46 @@ export function antigravityCommandApproval(request: EffectAcpSchema.RequestPermi
       prompt: boundFileChangeApprovalPrompt(
         needsHeader ? `${parsed.detail}\n${diffText}` : diffText,
       ),
-      ...(commandSummary !== undefined ? { commandSummary } : {}),
+      ...(commandSummary === undefined ? {} : { commandSummary }),
     };
   }
+  const pathKeys =
+    parsed.kind === "read"
+      ? ANTIGRAVITY_READ_PATH_KEYS
+      : isMutation
+        ? ANTIGRAVITY_EDIT_PATH_KEYS
+        : undefined;
+  const path =
+    pathKeys !== undefined && extractPermissionFilePaths(toolCall).length === 0
+      ? firstNonBlankString(toolCall.rawInput, pathKeys)
+      : undefined;
+  const prompt = path === undefined ? undefined : parsed.kind === "read" ? `Read ${path}` : path;
   if (commandSummary !== undefined) {
-    const parsed = parsePermissionRequest(request);
-    return {
-      prompt: parsed.detail ?? commandSummary,
-      ...(parsed.detail !== undefined ? { commandSummary } : {}),
-    };
+    const detail = prompt ?? parsed.detail;
+    return detail === undefined ? { prompt: commandSummary } : { prompt: detail, commandSummary };
   }
-  return undefined;
+  return prompt === undefined ? undefined : { prompt };
 }
 
 export function normalizeAntigravityToolCall(
   toolCall: AcpToolCallState,
   readPreEditFile = readAntigravityPreEditFile,
 ): AcpToolCallState {
-  const input = antigravityCommandInput(toolCall.data.rawInput);
+  const { approvalCommand: previousApprovalCommand, ...baseToolCall } = toolCall;
   const output = Option.getOrUndefined(decodeNativeToolFields(toolCall.data.rawOutput));
+  const rawCommand =
+    firstNonBlankString(toolCall.data.rawInput, ANTIGRAVITY_COMMAND_INPUT_KEYS) ??
+    firstNonBlankString(toolCall.data.rawOutput, ANTIGRAVITY_COMMAND_OUTPUT_KEYS);
   const nativeCommand =
-    input.command ?? output?.commandLine ?? output?.command_line ?? toolCall.command;
-  const command = nativeCommand?.trim() ? boundCommandLine(nativeCommand.trim()) : undefined;
-  const nativeCwd = input.cwd ?? output?.workingDir ?? output?.working_dir;
+    rawCommand ??
+    (typeof toolCall.command === "string" && toolCall.command.trim().length > 0
+      ? toolCall.command
+      : undefined);
+  const command = nativeCommand ? boundCommandLine(nativeCommand.trim()) : undefined;
+  const nativeCwd =
+    firstNonBlankString(toolCall.data.rawInput, ANTIGRAVITY_CWD_INPUT_KEYS) ??
+    output?.workingDir ??
+    output?.working_dir;
   const cwd = nativeCwd?.trim() ? boundText(nativeCwd.trim()) : undefined;
   const nativeOutput = output?.combinedOutput ?? output?.combined_output;
   const aggregatedOutput = nativeOutput === undefined ? undefined : boundCommandText(nativeOutput);
@@ -1447,11 +1568,24 @@ export function normalizeAntigravityToolCall(
     exitCode !== 0
       ? "failed"
       : toolCall.status;
+  const approvalCommand =
+    status === "completed" || status === "failed"
+      ? undefined
+      : rawCommand !== undefined &&
+          (previousApprovalCommand === undefined ||
+            !isBoundedCommand(rawCommand, previousApprovalCommand))
+        ? rawCommand
+        : rawCommand === undefined &&
+            toolCall.data.rawInput !== undefined &&
+            !isEmptyRecord(toolCall.data.rawInput)
+          ? undefined
+          : previousApprovalCommand;
   const normalized: AcpToolCallState = {
-    ...toolCall,
+    ...baseToolCall,
     ...(status !== undefined ? { status } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(command !== undefined ? { command } : {}),
+    ...(approvalCommand !== undefined ? { approvalCommand } : {}),
     ...(toolCall.title !== undefined ? { title: boundText(toolCall.title) } : {}),
     ...(command !== undefined
       ? { detail: command }

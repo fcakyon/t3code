@@ -57,7 +57,7 @@ import {
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
-  antigravityCommandApproval,
+  antigravityApprovalPresentation,
   antigravityNormalizePermissionRequest,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
@@ -518,8 +518,8 @@ export function makeAntigravityAcpAdapterFlavor(
     },
     permissionDisposition: antigravityPermissionDisposition,
     approvalOptions: antigravityApprovalOptions,
+    approvalPresentation: antigravityApprovalPresentation,
     normalizePermissionRequest: antigravityNormalizePermissionRequest,
-    commandApproval: antigravityCommandApproval,
     extractPermissionQuestion: (request) => {
       const question = extractAntigravityUserInputQuestion(request);
       if (question === undefined) return undefined;
