@@ -937,7 +937,6 @@ export interface AcpAdapterV2SubagentUpdate {
     | "cancelled";
   readonly childSessionId: string | null;
   readonly result: string | null;
-  readonly provisional?: boolean;
   readonly suppressNormalTool?: boolean;
 }
 
@@ -2351,7 +2350,6 @@ interface ActiveAcpSubagent {
   readonly pendingAssistantMessages: Set<string>;
   readonly childItemOrdinals: Map<string, number>;
   nextChildOrdinal: number;
-  provisional: boolean;
   terminalStatusProjected: boolean;
   readonly toolState: Pick<ActiveAcpTurn, "tools" | "toolUpdatesSkipped" | "toolStartedAt">;
   // ACP has no interrupted tool status; keep forced interruption across late updates.
@@ -5404,22 +5402,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const turnItemOrdinal =
             existing?.turnItemOrdinal ?? (yield* resolveItemOrdinal(context, nativeTaskId));
           const taskStatus = update.status;
-          const previousTitle = existing?.task.title ?? null;
-          const previousPrompt = existing?.task.prompt ?? "";
-          const previousModel = existing?.task.model ?? null;
-          const replaceProvisional = existing?.provisional === true && update.provisional !== true;
-          const nextTitle =
-            update.title !== null && (previousTitle === null || replaceProvisional)
-              ? update.title
-              : previousTitle;
-          const nextPrompt =
-            existing === undefined
-              ? update.prompt
-              : update.prompt.trim().length > 0 &&
-                  (previousPrompt.trim().length === 0 || replaceProvisional)
-                ? update.prompt
-                : previousPrompt;
-          const nextModel = update.model?.trim() || previousModel;
           const task: OrchestrationV2Subagent = {
             ...(existing?.task ?? {
               id: nodeId,
@@ -5433,12 +5415,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               providerThreadId: null,
               childThreadId,
               nativeTaskRef: nativeItemRef,
+              prompt: update.prompt,
+              title: update.title,
               result: null,
               startedAt: now,
             }),
-            prompt: nextPrompt,
-            title: nextTitle,
-            model: nextModel,
+            model: update.model?.trim() || existing?.task.model || null,
             status: taskStatus,
             result: update.result ?? existing?.task.result ?? null,
             completedAt: acpSubagentStatusIsTerminal(taskStatus) ? now : null,
@@ -5460,7 +5442,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             pendingAssistantMessages: new Set(),
             childItemOrdinals: new Map(),
             nextChildOrdinal: 101,
-            provisional: update.provisional === true,
             terminalStatusProjected: false,
             toolState: {
               tools: new Map(),
@@ -5481,22 +5462,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             transcriptTrailingDrainStarted: false,
             lifecycleEpoch: 0,
           };
-          subagent.provisional =
-            existing === undefined
-              ? update.provisional === true
-              : existing.provisional && !replaceProvisional;
           subagent.task = task;
           if (previousStatus !== undefined && previousStatus !== taskStatus) {
             subagent.lifecycleEpoch += 1;
           }
           context.subagents.set(nativeTaskId, subagent);
 
-          if (
-            existing === undefined ||
-            task.title !== previousTitle ||
-            task.prompt !== previousPrompt ||
-            task.model !== previousModel
-          ) {
+          if (existing === undefined) {
             yield* emitProviderEvent({
               type: "app_thread.created",
               driver,
@@ -5512,8 +5484,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 },
                 title: subagentThreadTitle({
                   parentTitle: context.input.appThread.title,
-                  title: task.title,
-                  prompt: task.prompt,
+                  title: update.title,
+                  prompt: update.prompt,
                   ordinal: context.subagents.size,
                 }),
                 now,
@@ -5521,8 +5493,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 creationSource: "provider",
               }),
             });
-          }
-          if (existing === undefined || task.prompt !== previousPrompt) {
             const promptNativeItemId = `${nativeTaskId}:prompt`;
             const promptArtifacts = makeSubagentConversationArtifacts({
               senderThreadId: context.input.threadId,
@@ -5534,7 +5504,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               providerTurnId: null,
               nativeItemRef: { driver, nativeId: promptNativeItemId, strength: "weak" },
               role: "user",
-              text: task.prompt,
+              text: update.prompt,
               ordinal: 100,
               now,
             });
@@ -5812,7 +5782,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             prompt: subagent.task.prompt,
             title: subagent.task.title,
             model: subagent.task.model,
-            provisional: subagent.provisional,
             status,
             result: child.result,
           });
@@ -5835,7 +5804,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   prompt: subagent.task.prompt,
                   title: subagent.task.title,
                   model: subagent.task.model,
-                  provisional: subagent.provisional,
                   status: "running",
                   result: child.result,
                 });

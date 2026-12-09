@@ -57,7 +57,6 @@ import {
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import * as McpPreToolHooks from "./McpPreToolHooks.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -1400,10 +1399,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
                   toolName,
                   payload,
                   output,
-                  {
-                    providerSessionId: thread.providerSessionId,
-                    epoch,
-                  },
+                  { providerSessionId: thread.providerSessionId, epoch },
                 );
               }),
             ),
@@ -1518,36 +1514,6 @@ const provideRegistrationServices = <Services>() =>
     ),
   );
 
-const withPreToolHooks = Effect.fn("McpHttpServer.withPreToolHooks")(function* <A, E, R>(
-  registration: Effect.Effect<A, E, R>,
-) {
-  const server = yield* McpServer.McpServer;
-  const registeredServices = yield* Effect.context<never>();
-  const hookedServer = McpServer.McpServer.of({
-    ...server,
-    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
-      return server.addTool({
-        ...options,
-        // Untraced: withToolSpans already opens a span per tool call.
-        handle: Effect.fnUntraced(function* (payload) {
-          const blockedReason = yield* Effect.updateContext(
-            McpPreToolHooks.evaluateAntigravityPreToolHooks(options.tool.name, payload),
-            (request: Context.Context<never>) => Context.merge(registeredServices, request),
-          );
-          if (blockedReason !== undefined) {
-            return new McpSchema.CallToolResult({
-              isError: true,
-              content: [{ type: "text", text: blockedReason }],
-            });
-          }
-          return yield* options.handle(payload);
-        }),
-      });
-    }),
-  });
-  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, hookedServer));
-});
-
 /**
  * Tools declare their handler services as request-level dependencies. Those
  * built with the server are provided here; `McpInvocationContext` is left to
@@ -1561,13 +1527,8 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
-          withPreToolHooks(
-            withClientInput(
-              withAdvertisedSchemas(
-                toolkit,
-                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
-              ),
-            ),
+          withClientInput(
+            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
           ),
         ),
       ),
@@ -1586,9 +1547,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
-  Layer.effectDiscard(
-    withToolAnalytics(withToolResultCapture(withToolSpans(withPreToolHooks(register)))),
-  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
+  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
+    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+  );
 
 export const layerHtmlToolkit = Layer.mergeAll(
   toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),

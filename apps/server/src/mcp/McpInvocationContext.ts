@@ -5,7 +5,6 @@ import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
-  type ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
@@ -34,7 +33,6 @@ export interface McpThreadCaller {
   readonly threadId: ThreadId;
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
-  readonly providerDriver?: ProviderDriverKind | undefined;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
 }
