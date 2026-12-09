@@ -38,7 +38,7 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { T3_MCP_SERVER_TOOL_NAMES } from "../../mcp/T3McpToolNames.ts";
-import { readAntigravityPluginPreferences } from "../Drivers/AntigravitySkills.ts";
+import { readAntigravityProfilePlugins } from "../Drivers/AntigravitySkills.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
@@ -617,26 +617,17 @@ const readEnabledMcpNames = Effect.fn("readEnabledMcpNames")(function* (configFi
 
 export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileMcpNames")(
   function* (profileDirectory: string) {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const configDirectory = path.join(profileDirectory, "config");
-    const names = yield* readEnabledMcpNames(path.join(configDirectory, "mcp_config.json"));
-
-    const pluginsDirectory = path.join(configDirectory, "plugins");
-    const plugins = yield* fs
-      .readDirectory(pluginsDirectory)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-    if (plugins.length === 0) return names;
-    const preferences = yield* readAntigravityPluginPreferences(
-      path.join(configDirectory, "config.json"),
-    ).pipe(Effect.orElseSucceed(() => undefined));
-    for (const plugin of plugins.toSorted()) {
-      if (preferences?.get(plugin) === false) continue;
-      // agy reports a plugin's server as `<plugin>_<server>` in GetMcpServerStates.
-      const pluginNames = yield* readEnabledMcpNames(
-        path.join(pluginsDirectory, plugin, "mcp_config.json"),
-      );
-      names.push(...pluginNames.map((name) => `${plugin}_${name}`));
+    const names = yield* readEnabledMcpNames(
+      path.join(profileDirectory, "config", "mcp_config.json"),
+    );
+    const plugins = yield* readAntigravityProfilePlugins(profileDirectory).pipe(
+      Effect.orElseSucceed(() => []),
+    );
+    for (const { directory } of plugins) {
+      const pluginNames = yield* readEnabledMcpNames(path.join(directory, "mcp_config.json"));
+      // agy reports a plugin's server as `<plugin folder>_<server>` in GetMcpServerStates.
+      names.push(...pluginNames.map((name) => `${path.basename(directory)}_${name}`));
     }
     return names;
   },

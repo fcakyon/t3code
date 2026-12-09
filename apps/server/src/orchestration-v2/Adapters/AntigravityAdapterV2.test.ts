@@ -723,13 +723,22 @@ describe("AntigravityAdapterV2 plugin MCP wait", () => {
       const random = yield* SecureRandom.SecureRandom;
       const profileDirectory = yield* fileSystem.makeTempDirectoryScoped();
       const configDirectory = path.join(profileDirectory, "config");
-      for (const plugin of ["slowprobe", "disabled"]) {
+      // agy starts no server for a plugin without a manifest or one shipping `"disabled": true`.
+      for (const [plugin, manifest] of [
+        ["slowprobe", {}],
+        ["disabled", {}],
+        ["shipoff", { disabled: true }],
+        ["shipon", { disabled: true }],
+        ["nomanifest", undefined],
+      ] as const) {
         const pluginDirectory = path.join(configDirectory, "plugins", plugin);
         yield* fileSystem.makeDirectory(pluginDirectory, { recursive: true });
-        yield* fileSystem.writeFileString(
-          path.join(pluginDirectory, "plugin.json"),
-          JSON.stringify({ name: plugin }),
-        );
+        if (manifest !== undefined) {
+          yield* fileSystem.writeFileString(
+            path.join(pluginDirectory, "plugin.json"),
+            JSON.stringify({ name: plugin, ...manifest }),
+          );
+        }
         yield* fileSystem.writeFileString(
           path.join(pluginDirectory, "mcp_config.json"),
           '{"mcpServers":{"srv":{"command":"x"}}}',
@@ -737,9 +746,12 @@ describe("AntigravityAdapterV2 plugin MCP wait", () => {
       }
       yield* fileSystem.writeFileString(
         path.join(configDirectory, "config.json"),
-        '\uFEFF{"plugins":{"slowprobe":{"enabled":null},"disabled":{"enabled":false}}}',
+        '\uFEFF{"plugins":{"slowprobe":{"enabled":null},"disabled":{"enabled":false},"shipon":{"enabled":true}}}',
       );
-      assert.deepEqual(yield* readAntigravityProfileMcpNames(profileDirectory), ["slowprobe_srv"]);
+      assert.deepEqual(yield* readAntigravityProfileMcpNames(profileDirectory), [
+        "shipon_srv",
+        "slowprobe_srv",
+      ]);
       const checked = Promise.withResolvers<void>();
       const server = yield* Effect.acquireRelease(
         Effect.promise(
