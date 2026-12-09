@@ -38,7 +38,10 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { T3_MCP_SERVER_TOOL_NAMES } from "../../mcp/T3McpToolNames.ts";
-import { readAntigravityPluginPreferences } from "../Drivers/AntigravitySkills.ts";
+import {
+  ANTIGRAVITY_PLUGIN_MANIFEST_PATHS,
+  readAntigravityPluginPreferences,
+} from "../Drivers/AntigravitySkills.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
@@ -606,6 +609,32 @@ const decodeAntigravityMcpConfig = Schema.decodeEffect(
   ),
 );
 
+const decodeAntigravityPluginManifest = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ disabled: Schema.optional(Schema.Boolean) })),
+);
+
+// agy skips a plugin without a manifest, with one that does not parse, or with
+// `"disabled": true` unless config.json enables it.
+const isAntigravityPluginLoaded = Effect.fn("isAntigravityPluginLoaded")(function* (
+  pluginDirectory: string,
+  enabled: boolean | undefined,
+) {
+  if (enabled === false) return false;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const segments of ANTIGRAVITY_PLUGIN_MANIFEST_PATHS) {
+    const raw = yield* fs
+      .readFileString(path.join(pluginDirectory, ...segments))
+      .pipe(Effect.option);
+    if (Option.isNone(raw)) continue;
+    const manifest = yield* decodeAntigravityPluginManifest(raw.value.replace(/^\uFEFF/, "")).pipe(
+      Effect.option,
+    );
+    return Option.isSome(manifest) && (manifest.value.disabled !== true || enabled === true);
+  }
+  return false;
+});
+
 const readEnabledMcpNames = Effect.fn("readEnabledMcpNames")(function* (configFile: string) {
   const fs = yield* FileSystem.FileSystem;
   const config = yield* fs
@@ -633,11 +662,10 @@ export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileM
       path.join(configDirectory, "config.json"),
     ).pipe(Effect.orElseSucceed(() => undefined));
     for (const plugin of plugins.toSorted()) {
-      if (preferences?.get(plugin) === false) continue;
+      const pluginDirectory = path.join(pluginsDirectory, plugin);
+      if (!(yield* isAntigravityPluginLoaded(pluginDirectory, preferences?.get(plugin)))) continue;
       // agy reports a plugin's server as `<plugin>_<server>` in GetMcpServerStates.
-      const pluginNames = yield* readEnabledMcpNames(
-        path.join(pluginsDirectory, plugin, "mcp_config.json"),
-      );
+      const pluginNames = yield* readEnabledMcpNames(path.join(pluginDirectory, "mcp_config.json"));
       names.push(...pluginNames.map((name) => `${plugin}_${name}`));
     }
     return names;
