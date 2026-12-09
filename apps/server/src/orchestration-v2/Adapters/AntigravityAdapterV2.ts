@@ -1,12 +1,10 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
-  type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
 } from "@t3tools/contracts";
-import { createModelSelection, modelSelectionsEqual } from "@t3tools/shared/model";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -36,7 +34,6 @@ import {
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-  type AntigravityChildLaunch,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   makeAntigravityCommandTaskTracker,
@@ -51,10 +48,7 @@ import {
   readAntigravityClientTextFile,
   resolveGitWorktreeDirectory,
 } from "../../provider/acp/AntigravityClientFiles.ts";
-import {
-  cancelStaleAntigravityRunningSteps,
-  watchAntigravityPromptOutcome,
-} from "../../provider/acp/AntigravityTurnOutcome.ts";
+import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -69,7 +63,6 @@ import {
   createAntigravityPromptSteerBoundary,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
-  isAntigravitySwarmSubagentToolCall,
   makeAntigravityReadRepair,
   makeAntigravityUpdateStepsPlans,
   makeAntigravityUserInputResponse,
@@ -81,7 +74,6 @@ import {
   makeAcpAdapterV2,
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
-  type AcpSubagentUpdateContext,
 } from "@t3tools/provider-acp/server/adapter";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -138,72 +130,12 @@ export interface AntigravityAdapterV2Options {
   readonly profileDirectory?: string;
 }
 
-const ANTIGRAVITY_MODEL_TIER_LABELS: Readonly<Record<string, string>> = {
-  flash_lite: "Flash Lite",
-  flash: "Flash",
-  pro: "Pro",
-};
-
-function resolveAntigravitySubagentModel(
-  launches: ReadonlyArray<AntigravityChildLaunch> | undefined,
-  context?: AcpSubagentUpdateContext,
-): {
-  readonly model: string | null;
-  readonly modelSelection?: ModelSelection;
-} {
-  if (launches === undefined || launches.length === 0) {
-    return { model: null };
-  }
-  const parentSelection = context?.parentModelSelection;
-  const resolveSingle = (
-    launch: AntigravityChildLaunch,
-  ): {
-    readonly model: string | null;
-    readonly modelSelection?: ModelSelection;
-  } => {
-    const rawModel = launch.model?.trim() ?? "";
-    const normalized = rawModel.toLowerCase();
-    if (!normalized || normalized === "inherit") {
-      const parentModel = parentSelection?.model.trim();
-      if (!parentSelection || !parentModel || parentModel === ANTIGRAVITY_DEFAULT_MODEL) {
-        return { model: null };
-      }
-      return {
-        model: parentModel,
-        modelSelection: parentSelection,
-      };
-    }
-    const resolvedModel = ANTIGRAVITY_MODEL_TIER_LABELS[normalized] ?? rawModel;
-    return {
-      model: resolvedModel,
-      ...(parentSelection === undefined
-        ? {}
-        : { modelSelection: createModelSelection(parentSelection.instanceId, resolvedModel) }),
-    };
-  };
-  const resolved = launches.map(resolveSingle);
-  const [first, ...rest] = resolved;
-  if (first === undefined) {
-    return { model: null };
-  }
-  const allMatch = rest.every(
-    (entry) =>
-      entry.model === first.model &&
-      (entry.modelSelection === undefined
-        ? first.modelSelection === undefined
-        : first.modelSelection !== undefined &&
-          modelSelectionsEqual(entry.modelSelection, first.modelSelection)),
-  );
-  return allMatch ? first : { model: null };
-}
-
 /**
  * Native subagent tools report no child session ids, so children stay read-only.
  * Only permission prompts carry the launch. NativeChildWorkQuery matches their ids by this text.
  */
 const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractSubagentUpdate"]> = (
   toolCall,
-  context,
 ) => {
   if (classifyAntigravitySubagentToolCall(toolCall) !== "subagent") {
     return undefined;
@@ -212,22 +144,6 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractS
     toolCall.status === "failed" ? "failed" : toolCall.status === "pending" ? "pending" : "running";
   const launches = antigravitySubagentLaunches(toolCall.data.rawInput);
   const launch = launches === undefined ? undefined : describeAntigravitySubagentLaunches(launches);
-  const isSwarm = isAntigravitySwarmSubagentToolCall(toolCall);
-  const swarmModel = isSwarm ? antigravitySwarmAddModel(toolCall) : null;
-  const resolvedModel =
-    swarmModel !== null
-      ? {
-          model: swarmModel,
-          ...(context?.parentModelSelection === undefined
-            ? {}
-            : {
-                modelSelection: createModelSelection(
-                  context.parentModelSelection.instanceId,
-                  swarmModel,
-                ),
-              }),
-        }
-      : resolveAntigravitySubagentModel(launches, context);
   return {
     nativeTaskId: toolCall.toolCallId,
     prompt:
@@ -237,10 +153,7 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractS
       toolCall.title ??
       ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
     title: launch?.title ?? ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-    model: resolvedModel.model,
-    ...(resolvedModel.modelSelection === undefined
-      ? {}
-      : { modelSelection: resolvedModel.modelSelection }),
+    model: antigravitySwarmAddModel(toolCall),
     status,
     childSessionId: antigravitySwarmAddChildSessionId(toolCall),
     result: status === "failed" ? (antigravitySubagentOutput(toolCall) ?? null) : null,
@@ -328,18 +241,6 @@ export function makeAntigravityAcpAdapterFlavor(
         Effect.provideService(FileSystem.FileSystem, options.fileSystem),
         Effect.provideService(Path.Path, options.path),
       );
-      const repairedSessions = new Set<string>();
-      const repairBeforeOpen = (sessionId: string | undefined) => {
-        if (
-          profileDirectory === undefined ||
-          sessionId === undefined ||
-          repairedSessions.has(sessionId)
-        ) {
-          return Effect.void;
-        }
-        repairedSessions.add(sessionId);
-        return cancelStaleAntigravityRunningSteps(profileDirectory, sessionId);
-      };
       return {
         ...runtime,
         handleReadTextFile: (handler) =>
@@ -409,18 +310,11 @@ export function makeAntigravityAcpAdapterFlavor(
           );
         },
         resumeSession: (sessionId, configOptions) =>
-          repairBeforeOpen(sessionId).pipe(
-            Effect.andThen(runtime.resumeSession(sessionId, configOptions)),
-            Effect.tap(watchSession),
-          ),
+          runtime.resumeSession(sessionId, configOptions).pipe(Effect.tap(watchSession)),
         loadSession: (sessionId, configOptions) =>
-          repairBeforeOpen(sessionId).pipe(
-            Effect.andThen(runtime.loadSession(sessionId, configOptions)),
-            Effect.tap(watchSession),
-          ),
+          runtime.loadSession(sessionId, configOptions).pipe(Effect.tap(watchSession)),
         start: () =>
-          repairBeforeOpen(input.resumeSessionId).pipe(
-            Effect.andThen(runtime.start()),
+          runtime.start().pipe(
             Effect.tap(watchSession),
             Effect.tap(
               (started) =>

@@ -6,11 +6,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
-  ANTIGRAVITY_DEFAULT_MODEL,
   ChatFileAttachment,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
   NodeId,
   type OrchestrationV2TurnItem,
   ProjectId,
@@ -136,7 +134,6 @@ describe("AntigravityAdapterV2 flavor", () => {
     assert.equal(launch?.title, "Readme Reader");
     assert.equal(launch?.prompt, "Read README.md");
     assert.isNull(launch?.model);
-    assert.isUndefined(launch?.modelSelection);
 
     const singleInvoke = flavor.extractSubagentUpdate?.({
       toolCallId: "call_9553458398520993711",
@@ -155,127 +152,6 @@ describe("AntigravityAdapterV2 flavor", () => {
     assert.equal(singleInvoke?.status, "running");
     assert.equal(singleInvoke?.title, "Simplify Altitude Reviewer");
     assert.equal(singleInvoke?.prompt, "Review the diff");
-    assert.equal(singleInvoke?.model, "Flash");
-  });
-
-  it("resolves subagent model and reasoning tier from launch specs and parent selection", () => {
-    const instanceId = ProviderInstanceId.make("antigravity-test");
-    const parentModelSelection: ModelSelection = {
-      instanceId,
-      model: "gemini-3.8-pro",
-      options: [{ id: "thinking_level", value: "high" }],
-    };
-
-    const provisional = flavor.extractSubagentUpdate?.(
-      {
-        toolCallId: "trajectory:9",
-        title: "Running invoke_subagent",
-        kind: "other",
-        status: "inProgress",
-        data: {},
-      },
-      { parentModelSelection },
-    );
-    assert.isTrue(provisional?.provisional);
-    assert.isNull(provisional?.model);
-    assert.isUndefined(provisional?.modelSelection);
-
-    for (const launch of [
-      { Role: "Inherited Reader", Prompt: "Inspect auth" },
-      { Role: "Explicit Inherit", Prompt: "Inspect auth", Model: "inherit" },
-    ]) {
-      const inherited = flavor.extractSubagentUpdate?.(
-        {
-          toolCallId: "call-inherit",
-          title: "Running invoke_subagent",
-          kind: "other",
-          status: "inProgress",
-          data: { rawInput: { Subagents: [launch] } },
-        },
-        { parentModelSelection },
-      );
-      assert.equal(inherited?.model, "gemini-3.8-pro");
-      assert.deepEqual(inherited?.modelSelection, parentModelSelection);
-    }
-
-    for (const [tier, expected] of [
-      ["flash_lite", "Flash Lite"],
-      ["flash", "Flash"],
-      ["pro", "Pro"],
-      ["claude-sonnet-4-6", "claude-sonnet-4-6"],
-    ] as const) {
-      const overridden = flavor.extractSubagentUpdate?.(
-        {
-          toolCallId: `call-${tier}`,
-          title: "Running invoke_subagent",
-          kind: "other",
-          status: "inProgress",
-          data: {
-            rawInput: {
-              Subagents: [{ Role: "Specialist", Prompt: "Check", Model: tier }],
-            },
-          },
-        },
-        { parentModelSelection },
-      );
-      assert.equal(overridden?.model, expected);
-      assert.deepEqual(overridden?.modelSelection, { instanceId, model: expected });
-    }
-
-    const mixedBatch = flavor.extractSubagentUpdate?.(
-      {
-        toolCallId: "call-mixed",
-        title: "Running invoke_subagent",
-        kind: "other",
-        status: "inProgress",
-        data: {
-          rawInput: {
-            Subagents: [
-              { Role: "Fast", Prompt: "One", Model: "flash" },
-              { Role: "Deep", Prompt: "Two", Model: "pro" },
-            ],
-          },
-        },
-      },
-      { parentModelSelection },
-    );
-    assert.isNull(mixedBatch?.model);
-    assert.isUndefined(mixedBatch?.modelSelection);
-
-    const sameBatch = flavor.extractSubagentUpdate?.(
-      {
-        toolCallId: "call-same",
-        title: "Running invoke_subagent",
-        kind: "other",
-        status: "inProgress",
-        data: {
-          rawInput: {
-            Subagents: [
-              { Role: "Fast 1", Prompt: "One", Model: "flash" },
-              { Role: "Fast 2", Prompt: "Two", Model: "flash" },
-            ],
-          },
-        },
-      },
-      { parentModelSelection },
-    );
-    assert.equal(sameBatch?.model, "Flash");
-    assert.deepEqual(sameBatch?.modelSelection, { instanceId, model: "Flash" });
-
-    const defaultSentinelParent = flavor.extractSubagentUpdate?.(
-      {
-        toolCallId: "call-default-sentinel",
-        title: "Running invoke_subagent",
-        kind: "other",
-        status: "inProgress",
-        data: {
-          rawInput: { Subagents: [{ Role: "Reader", Prompt: "Check", Model: "inherit" }] },
-        },
-      },
-      { parentModelSelection: { instanceId, model: ANTIGRAVITY_DEFAULT_MODEL } },
-    );
-    assert.isNull(defaultSentinelParent?.model);
-    assert.isUndefined(defaultSentinelParent?.modelSelection);
   });
 
   it("routes interaction_* permission requests to the question card", () => {
@@ -723,22 +599,13 @@ describe("AntigravityAdapterV2 plugin MCP wait", () => {
       const random = yield* SecureRandom.SecureRandom;
       const profileDirectory = yield* fileSystem.makeTempDirectoryScoped();
       const configDirectory = path.join(profileDirectory, "config");
-      // agy starts no server for a plugin without a manifest or one shipping `"disabled": true`.
-      for (const [plugin, manifest] of [
-        ["slowprobe", {}],
-        ["disabled", {}],
-        ["shipoff", { disabled: true }],
-        ["shipon", { disabled: true }],
-        ["nomanifest", undefined],
-      ] as const) {
+      for (const plugin of ["slowprobe", "disabled"]) {
         const pluginDirectory = path.join(configDirectory, "plugins", plugin);
         yield* fileSystem.makeDirectory(pluginDirectory, { recursive: true });
-        if (manifest !== undefined) {
-          yield* fileSystem.writeFileString(
-            path.join(pluginDirectory, "plugin.json"),
-            JSON.stringify({ name: plugin, ...manifest }),
-          );
-        }
+        yield* fileSystem.writeFileString(
+          path.join(pluginDirectory, "plugin.json"),
+          JSON.stringify({ name: plugin }),
+        );
         yield* fileSystem.writeFileString(
           path.join(pluginDirectory, "mcp_config.json"),
           '{"mcpServers":{"srv":{"command":"x"}}}',
@@ -746,12 +613,9 @@ describe("AntigravityAdapterV2 plugin MCP wait", () => {
       }
       yield* fileSystem.writeFileString(
         path.join(configDirectory, "config.json"),
-        '\uFEFF{"plugins":{"slowprobe":{"enabled":null},"disabled":{"enabled":false},"shipon":{"enabled":true}}}',
+        '\uFEFF{"plugins":{"slowprobe":{"enabled":null},"disabled":{"enabled":false}}}',
       );
-      assert.deepEqual(yield* readAntigravityProfileMcpNames(profileDirectory), [
-        "shipon_srv",
-        "slowprobe_srv",
-      ]);
+      assert.deepEqual(yield* readAntigravityProfileMcpNames(profileDirectory), ["slowprobe_srv"]);
       const checked = Promise.withResolvers<void>();
       const server = yield* Effect.acquireRelease(
         Effect.promise(
@@ -4014,12 +3878,6 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           lastSubagent?.type === "subagent.updated" ? lastSubagent.subagent.model : null,
           "gemini-4-neon-high",
         );
-        assert.equal(
-          lastSubagent?.type === "subagent.updated"
-            ? lastSubagent.subagent.modelSelection?.model
-            : null,
-          "gemini-4-neon-high",
-        );
       }).pipe(Effect.provide(layerSession)),
   );
 
@@ -4677,295 +4535,6 @@ describe("AntigravityAdapterV2 executed model", () => {
         "gemini-test-high",
       );
     }).pipe(Effect.provide(layerSession)),
-  );
-
-  const runSubagentTurn = (input: {
-    readonly slug: string;
-    readonly profile: string;
-    readonly defaultModel?: string;
-    readonly modelSelection?: (instanceId: ProviderInstanceId) => ModelSelection;
-    readonly extraConfigOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
-    readonly runPrompt: (
-      update: (
-        payload: EffectAcpSchema.SessionUpdate,
-      ) => Effect.Effect<void, EffectAcpErrors.AcpError>,
-    ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
-  }) =>
-    Effect.gen(function* () {
-      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
-      const workspace = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: `t3-ag-subagent-${input.slug}-`,
-      });
-      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
-      let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
-      const instanceId = ProviderInstanceId.make(`antigravity-subagent-${input.slug}`);
-      const threadId = ThreadId.make(`thread-antigravity-subagent-${input.slug}`);
-      const adapter = yield* makeAntigravityAdapterV2({
-        instanceId,
-        profileDirectory: input.profile,
-        selfInvocation: yield* resolveSelfInvocation(),
-        makeRuntime: (runtimeInput) =>
-          makeAntigravityAcpRuntime({
-            ...runtimeInput,
-            childProcessSpawner,
-            spawn: {
-              command: process.execPath,
-              args: [mockAgentPath],
-              cwd: runtimeInput.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_AGENT_VERSION: "1.5.9" },
-            },
-          }).pipe(
-            Effect.provideService(SecureRandom.SecureRandom, crypto),
-            Effect.map((runtime): RuntimeService => ({
-              ...runtime,
-              getConfigOptions: runtime.getConfigOptions.pipe(
-                Effect.map((options) => [...options, ...(input.extraConfigOptions ?? [])]),
-              ),
-              setConfigOption: (configId, value, options) =>
-                input.extraConfigOptions?.some((candidate) => candidate.id === configId)
-                  ? Effect.succeed({ configOptions: [] })
-                  : runtime.setConfigOption(configId, value, options),
-              handleSessionUpdate: (handler) =>
-                Effect.sync(() => {
-                  sessionUpdate = handler;
-                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
-              prompt: () =>
-                Effect.gen(function* () {
-                  if (sessionUpdate === undefined) {
-                    return yield* Effect.die("the adapter must handle updates");
-                  }
-                  const send = sessionUpdate;
-                  yield* input.runPrompt((updatePayload) =>
-                    send(
-                      normalizeAntigravitySessionUpdate({
-                        sessionId: "mock-session-1",
-                        update: updatePayload,
-                      }),
-                    ),
-                  );
-                  return { stopReason: "end_turn" as const };
-                }),
-            })),
-          ),
-        withProcess: (_stop, task) => task,
-        defaultModel: Effect.succeed(input.defaultModel),
-      });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: workspace,
-      });
-      const modelSelection: ModelSelection = input.modelSelection?.(instanceId) ?? {
-        instanceId,
-        model: "gemini-test-low",
-      };
-      const session = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make(`provider-session-ag-subagent-${input.slug}`),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* session.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
-      const now = yield* DateTime.now;
-      yield* session.startTurn({
-        appThread: {
-          createdBy: "user",
-          creationSource: "web",
-          id: threadId,
-          projectId: ProjectId.make(`project-ag-subagent-${input.slug}`),
-          title: `Antigravity subagent ${input.slug}`,
-          providerInstanceId: instanceId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: workspace,
-          activeProviderThreadId: providerThread.id,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
-          createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
-        threadId,
-        runId: RunId.make(`run-ag-subagent-${input.slug}`),
-        runOrdinal: 1,
-        providerTurnOrdinal: 1,
-        attemptId: RunAttemptId.make(`attempt-ag-subagent-${input.slug}`),
-        rootNodeId: NodeId.make(`node-ag-subagent-${input.slug}`),
-        providerThread,
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId: MessageId.make(`message-ag-subagent-${input.slug}`),
-          text: "check README marker",
-          attachments: [],
-        },
-        modelSelection,
-        runtimePolicy,
-      });
-      const events = Array.from(
-        yield* session.events.pipe(
-          Stream.takeUntil((event) => event.type === "turn.terminal"),
-          Stream.runCollect,
-        ),
-      );
-      return { events, instanceId, threadId };
-    });
-
-  it.effect(
-    "preserves swarm child conversation_id and resolves invoke_subagent inherited and tier models",
-    () =>
-      Effect.gen(function* () {
-        const { profile } = yield* makeProfile({
-          sessionId: "mock-session-1",
-          steps: () => [],
-        });
-        const swarmConversationId = "11111111-1111-4000-8000-111111111111";
-
-        const { events, instanceId } = yield* runSubagentTurn({
-          slug: "swarm-and-invoke",
-          profile,
-          defaultModel: "gemini-test-high",
-          modelSelection: (id) => ({
-            instanceId: id,
-            model: ANTIGRAVITY_DEFAULT_MODEL,
-            options: [{ id: "thinking_level", value: "high" }],
-          }),
-          extraConfigOptions: [
-            {
-              id: "thinking_level",
-              name: "Thinking",
-              category: "thought_level",
-              type: "select",
-              currentValue: "high",
-              options: [{ value: "high", name: "High" }],
-            },
-          ],
-          runPrompt: (update) =>
-            Effect.gen(function* () {
-              yield* update({
-                sessionUpdate: "tool_call",
-                toolCallId: "swarm-add-1",
-                title: "Run swarm",
-                kind: "other",
-                status: "in_progress",
-                rawInput: {
-                  action: "add",
-                  name: "parser",
-                  brief: "Audit parser module",
-                  model: "flash",
-                },
-              });
-              yield* update({
-                sessionUpdate: "tool_call_update",
-                toolCallId: "swarm-add-1",
-                status: "completed",
-                rawOutput: {
-                  status: "added",
-                  name: "parser",
-                  conversation_id: swarmConversationId,
-                  model: "gemini-flash",
-                },
-              });
-              yield* update({
-                sessionUpdate: "tool_call",
-                toolCallId: "invoke-inherit",
-                title: "Running invoke_subagent",
-                kind: "other",
-                status: "in_progress",
-                rawInput: {
-                  Role: "Inherited Researcher",
-                  Prompt: "Inspect auth flow",
-                  Model: "inherit",
-                },
-              });
-              yield* update({
-                sessionUpdate: "tool_call",
-                toolCallId: "invoke-flash",
-                title: "Running invoke_subagent",
-                kind: "other",
-                status: "in_progress",
-                rawInput: {
-                  Role: "Flash Scanner",
-                  Prompt: "Scan imports",
-                  Model: "flash",
-                },
-              });
-              for (const toolCallId of ["invoke-inherit", "invoke-flash"]) {
-                yield* update({
-                  sessionUpdate: "tool_call_update",
-                  toolCallId,
-                  status: "completed",
-                });
-              }
-              yield* update({
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: "Done." },
-              });
-            }),
-        });
-
-        const subagentUpdates = events.flatMap((event) =>
-          event.type === "subagent.updated" ? [event.subagent] : [],
-        );
-        const swarmInitial = subagentUpdates.find(
-          (entry) => entry.nativeTaskRef?.nativeId === "swarm-add-1",
-        );
-        const swarmCompleted = subagentUpdates.findLast(
-          (entry) => entry.nativeTaskRef?.nativeId === "swarm-add-1",
-        );
-        const inheritedSubagent = subagentUpdates.findLast(
-          (entry) => entry.nativeTaskRef?.nativeId === "invoke-inherit",
-        );
-        const flashSubagent = subagentUpdates.findLast(
-          (entry) => entry.nativeTaskRef?.nativeId === "invoke-flash",
-        );
-        const providerThreads = events.flatMap((event) =>
-          event.type === "provider_thread.updated" ? [event.providerThread] : [],
-        );
-        const swarmProviderThread = providerThreads.find(
-          (thread) => thread.id === swarmCompleted?.providerThreadId,
-        );
-
-        assert.equal(swarmInitial?.providerThreadId, null);
-        assert.equal(swarmInitial?.model, "flash");
-        assert.equal(swarmCompleted?.model, "gemini-flash");
-        assert.deepEqual(swarmCompleted?.modelSelection, {
-          instanceId,
-          model: "gemini-flash",
-        });
-        assert.equal(swarmProviderThread?.nativeThreadRef?.nativeId, swarmConversationId);
-
-        assert.equal(inheritedSubagent?.providerThreadId, null);
-        assert.equal(inheritedSubagent?.model, "gemini-test-high");
-        assert.deepEqual(inheritedSubagent?.modelSelection, {
-          instanceId,
-          model: "gemini-test-high",
-          options: [{ id: "thinking_level", value: "high" }],
-        });
-
-        assert.equal(flashSubagent?.providerThreadId, null);
-        assert.equal(flashSubagent?.model, "Flash");
-        assert.deepEqual(flashSubagent?.modelSelection, {
-          instanceId,
-          model: "Flash",
-        });
-      }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 });
 

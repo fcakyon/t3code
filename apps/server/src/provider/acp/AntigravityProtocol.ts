@@ -1855,20 +1855,6 @@ export function antigravitySwarmAddModel(toolCall: AcpToolCallState): string | n
   return null;
 }
 
-/** Whether `toolCall` is a native Antigravity `swarm` (`action: "add"`) worker launch. */
-export function isAntigravitySwarmSubagentToolCall(
-  toolCall: AcpToolCallState,
-  rawPayload?: unknown,
-): boolean {
-  const swarm = identifyAntigravitySwarmToolCall(toolCall, rawPayload);
-  return (
-    swarm !== undefined &&
-    swarm.tool === "swarm" &&
-    !swarm.mcp &&
-    swarm.action?.toLowerCase() === "add"
-  );
-}
-
 /** Classifies native Antigravity subagent and `swarm` worker launch tool calls. */
 export function classifyAntigravitySubagentToolCall(
   toolCall: AcpToolCallState,

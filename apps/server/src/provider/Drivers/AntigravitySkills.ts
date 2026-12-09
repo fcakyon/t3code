@@ -161,20 +161,20 @@ export const readAntigravityBoundedFile = Effect.fn("readAntigravityBoundedFile"
 });
 
 /** The explicit `plugins.<name>.enabled` values in a GEMINI_HOME's config.json. */
-const readAntigravityPluginPreferences = Effect.fn("readAntigravityPluginPreferences")(function* (
-  configPath: string,
-) {
-  const config = yield* readAntigravityBoundedFile(configPath);
-  const preferences =
-    config === undefined ? undefined : decodePluginPreferences(config.replace(/^\uFEFF/, ""));
-  return new Map(
-    Object.entries(
-      (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
-    ).flatMap(([name, plugin]) =>
-      plugin.enabled == null ? [] : [[name, plugin.enabled] as const],
-    ),
-  );
-});
+export const readAntigravityPluginPreferences = Effect.fn("readAntigravityPluginPreferences")(
+  function* (configPath: string) {
+    const config = yield* readAntigravityBoundedFile(configPath);
+    const preferences =
+      config === undefined ? undefined : decodePluginPreferences(config.replace(/^\uFEFF/, ""));
+    return new Map(
+      Object.entries(
+        (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
+      ).flatMap(([name, plugin]) =>
+        plugin.enabled == null ? [] : [[name, plugin.enabled] as const],
+      ),
+    );
+  },
+);
 
 const readAntigravityPluginManifest = Effect.fn("readAntigravityPluginManifest")(function* (
   pluginDirectory: string,
@@ -300,16 +300,6 @@ export const readAntigravityUserPlugins = Effect.fn("readAntigravityUserPlugins"
     undefined,
     budget,
   );
-});
-
-/** Plugins agy loads from the profile as it is on disk now. */
-export const readAntigravityProfilePlugins = Effect.fn("readAntigravityProfilePlugins")(function* (
-  profileDirectory: string,
-) {
-  const path = yield* Path.Path;
-  return [
-    ...(yield* readAntigravityPluginsFromConfig(path.resolve(profileDirectory, "config"))).values(),
-  ];
 });
 
 /** Plugins agy loads from the profile once its next launch relinks the enabled user plugins. */

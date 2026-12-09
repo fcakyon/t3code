@@ -108,15 +108,6 @@ export interface AcpSpawnInput {
 const spawnExtendsEnv = (spawn: AcpSpawnInput): boolean =>
   spawn.extendEnv ?? spawn.env === undefined;
 
-export function sessionActivationMethod(
-  capabilities: EffectAcpSchema.InitializeResponse["agentCapabilities"],
-  preferred: AcpSessionRuntimeOptions["resumeMethod"],
-) {
-  const canResume = capabilities?.sessionCapabilities?.resume != null;
-  if (capabilities?.loadSession === true && (preferred !== "resume" || !canResume)) return "load";
-  return canResume ? "resume" : undefined;
-}
-
 export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
   readonly cwd: string;
@@ -2505,11 +2496,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       const additionalDirectories = sessionSetupFields(initializeResult);
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
-        const method = sessionActivationMethod(
-          initializeResult.agentCapabilities,
-          options.resumeMethod,
-        );
-        if (method === "load") {
+        if (
+          initializeResult.agentCapabilities?.loadSession === true &&
+          options.resumeMethod !== "resume"
+        ) {
           const loadPayload = {
             sessionId,
             cwd: options.cwd,
@@ -2517,7 +2507,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
           sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
-        } else if (method === "resume") {
+        } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
             cwd: options.cwd,

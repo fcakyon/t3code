@@ -26,7 +26,6 @@ import {
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type ProviderDriverKind,
-  type ProviderOptionSelection,
   type ProviderRequestKind,
   type ProviderThreadId,
   type ProviderUserInputAnswers,
@@ -45,12 +44,7 @@ import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-import {
-  createModelSelection,
-  modelSelectionsEqual,
-  pickModelSelection,
-  trimMessageText,
-} from "@t3tools/shared/model";
+import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -289,7 +283,6 @@ export interface AcpAdapterV2RuntimeInput {
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly resumeSessionId?: string;
-  readonly resumeMethod?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["resumeMethod"]>;
   readonly interruptPromptOnCancel?: boolean;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
   readonly clientCapabilities: EffectAcpSchema.InitializeRequest["clientCapabilities"];
@@ -771,7 +764,6 @@ export interface AcpAdapterV2Flavor {
   ) => AcpSubagentSessionEvent | undefined;
   readonly extractSubagentUpdate?: (
     toolCall: AcpToolCallState,
-    context?: AcpSubagentUpdateContext,
   ) => AcpAdapterV2SubagentUpdate | undefined;
   readonly isProvisionalSubagentTool?: (toolCall: AcpToolCallState) => boolean;
   readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
@@ -930,16 +922,11 @@ export type AcpSubagentSessionEvent =
       readonly prompt: string;
     };
 
-export interface AcpSubagentUpdateContext {
-  readonly parentModelSelection?: ModelSelection;
-}
-
 export interface AcpAdapterV2SubagentUpdate {
   readonly nativeTaskId: string;
   readonly prompt: string;
   readonly title: string | null;
   readonly model: string | null;
-  readonly modelSelection?: ModelSelection;
   readonly status:
     | "pending"
     | "running"
@@ -952,41 +939,6 @@ export interface AcpAdapterV2SubagentUpdate {
   readonly result: string | null;
   readonly provisional?: boolean;
   readonly suppressNormalTool?: boolean;
-}
-
-function resolveAcpSubagentParentModelSelection(input: {
-  readonly requestedSelection: ModelSelection;
-  readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
-  readonly setupModels: EffectAcpSchema.SessionModelState | null | undefined;
-  readonly appliedModel: string | undefined;
-}): ModelSelection {
-  const configuredModel =
-    findModelConfigOption(input.configOptions)?.currentValue.trim() ||
-    input.setupModels?.currentModelId.trim() ||
-    input.appliedModel?.trim() ||
-    input.requestedSelection.model.trim();
-  const liveOptions: Array<ProviderOptionSelection> = [];
-  const seenOptionIds = new Set<string>();
-  for (const option of input.configOptions) {
-    if (
-      option.category === "model" ||
-      option.id === "model" ||
-      option.category === "mode" ||
-      option.category === "collaboration_mode" ||
-      option.id === ACP_SESSION_MODE_OPTION_ID
-    ) {
-      continue;
-    }
-    const value = option.type === "select" ? acpChoiceId(option.currentValue) : option.currentValue;
-    if (value === undefined) continue;
-    liveOptions.push({ id: option.id, value });
-    seenOptionIds.add(option.id);
-  }
-  const mergedOptions = [
-    ...(input.requestedSelection.options ?? []).filter((option) => !seenOptionIds.has(option.id)),
-    ...liveOptions,
-  ];
-  return createModelSelection(input.requestedSelection.instanceId, configuredModel, mergedOptions);
 }
 
 export type AcpSubagentTranscriptEntry = (
@@ -2765,7 +2717,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
   const { flavor, selfInvocation: self } = options;
-  const resumeMethod = flavor.preferResumeSession ? "resume" : undefined;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
@@ -3026,14 +2977,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let rootForegroundWork: "running" | "idle" | undefined;
         const agentRequests = new Set<object>();
         const nativeChildren = new Map<string, AcpNativeChildSession>();
-        let lastAppliedModel: string | undefined;
-        const extractSubagentUpdate = (
-          tool: AcpToolCallState,
-          subagentContext?: AcpSubagentUpdateContext,
-        ) =>
+        const extractSubagentUpdate = (tool: AcpToolCallState) =>
           flavor.extractSubagentSessionEvent !== undefined && !followsAgentWorkState
             ? undefined
-            : flavor.extractSubagentUpdate?.(tool, subagentContext);
+            : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
         // Reported through hasPendingBackgroundWorkForThread so the run keeps ingesting their replies.
@@ -3119,7 +3066,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           rootForegroundWork = undefined;
           agentRequests.clear();
           nativeChildren.clear();
-          lastAppliedModel = undefined;
           yield* Ref.set(activeSessionSetup, setup);
           yield* resetPublishedCatalogKey;
         });
@@ -3902,7 +3848,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
-            ...(resumeMethod && { resumeMethod }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
               fs: {
@@ -4003,53 +3948,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ? Effect.void
             : Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore),
         );
-
-        let cachedSubagentContext:
-          | {
-              readonly requestedSelection: ModelSelection;
-              readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
-              readonly setupModels: EffectAcpSchema.SessionModelState | null | undefined;
-              readonly appliedModel: string | undefined;
-              readonly value: AcpSubagentUpdateContext;
-            }
-          | undefined;
-        const extractTurnSubagentUpdate = Effect.fnUntraced(function* (
-          context: ActiveAcpTurn,
-          tool: AcpToolCallState,
-        ): Effect.fn.Return<AcpAdapterV2SubagentUpdate | undefined> {
-          if (
-            flavor.extractSubagentUpdate === undefined ||
-            (flavor.extractSubagentSessionEvent !== undefined && !followsAgentWorkState)
-          ) {
-            return undefined;
-          }
-          const configOptions = runtime === undefined ? [] : yield* runtime.getConfigOptions;
-          const setupModels = (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models;
-          const requestedSelection = context.input.modelSelection;
-          if (
-            cachedSubagentContext === undefined ||
-            cachedSubagentContext.requestedSelection !== requestedSelection ||
-            cachedSubagentContext.configOptions !== configOptions ||
-            cachedSubagentContext.setupModels !== setupModels ||
-            cachedSubagentContext.appliedModel !== lastAppliedModel
-          ) {
-            cachedSubagentContext = {
-              requestedSelection,
-              configOptions,
-              setupModels,
-              appliedModel: lastAppliedModel,
-              value: {
-                parentModelSelection: resolveAcpSubagentParentModelSelection({
-                  requestedSelection,
-                  configOptions,
-                  setupModels,
-                  appliedModel: lastAppliedModel,
-                }),
-              },
-            };
-          }
-          return flavor.extractSubagentUpdate(tool, cachedSubagentContext.value);
-        });
 
         const resolveItemOrdinal = (context: ActiveAcpTurn, nativeItemId: string) =>
           Effect.sync(() => {
@@ -5230,16 +5128,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }).pipe(Effect.catchCause(() => Effect.succeed({ entries: [], model: undefined })));
               if (stop !== undefined && (yield* Deferred.isDone(stop))) return false;
               if (model !== undefined && model !== subagent.task.model) {
-                subagent.task = {
-                  ...subagent.task,
-                  model,
-                  modelSelection: pickModelSelection(
-                    subagent.task.modelSelection,
-                    subagent.task.providerInstanceId,
-                    model,
-                  ),
-                  updatedAt: yield* DateTime.now,
-                };
+                subagent.task = { ...subagent.task, model, updatedAt: yield* DateTime.now };
                 yield* emitProviderEvent({
                   type: "subagent.updated",
                   driver,
@@ -5518,7 +5407,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const previousTitle = existing?.task.title ?? null;
           const previousPrompt = existing?.task.prompt ?? "";
           const previousModel = existing?.task.model ?? null;
-          const previousModelSelection = existing?.task.modelSelection;
           const replaceProvisional = existing?.provisional === true && update.provisional !== true;
           const nextTitle =
             update.title !== null && (previousTitle === null || replaceProvisional)
@@ -5532,34 +5420,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ? update.prompt
                 : previousPrompt;
           const nextModel = update.model?.trim() || previousModel;
-          const nextModelSelection =
-            update.modelSelection !== undefined &&
-            (previousModelSelection === undefined ||
-              replaceProvisional ||
-              nextModel !== previousModel)
-              ? update.modelSelection
-              : previousModelSelection;
-          const baseTask = existing?.task ?? {
-            id: nodeId,
-            threadId: context.input.threadId,
-            runId: context.input.runId,
-            parentNodeId: context.input.rootNodeId,
-            origin: "provider_native" as const,
-            createdBy: "agent" as const,
-            driver,
-            providerInstanceId: context.input.modelSelection.instanceId,
-            providerThreadId: null,
-            childThreadId,
-            nativeTaskRef: nativeItemRef,
-            result: null,
-            startedAt: now,
-          };
           const task: OrchestrationV2Subagent = {
-            ...baseTask,
+            ...(existing?.task ?? {
+              id: nodeId,
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              parentNodeId: context.input.rootNodeId,
+              origin: "provider_native" as const,
+              createdBy: "agent" as const,
+              driver,
+              providerInstanceId: context.input.modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: nativeItemRef,
+              result: null,
+              startedAt: now,
+            }),
             prompt: nextPrompt,
             title: nextTitle,
             model: nextModel,
-            ...(nextModelSelection === undefined ? {} : { modelSelection: nextModelSelection }),
             status: taskStatus,
             result: update.result ?? existing?.task.result ?? null,
             completedAt: acpSubagentStatusIsTerminal(taskStatus) ? now : null,
@@ -5612,17 +5491,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           context.subagents.set(nativeTaskId, subagent);
 
-          const modelSelectionChanged =
-            previousModelSelection === undefined
-              ? nextModelSelection !== undefined
-              : nextModelSelection === undefined ||
-                !modelSelectionsEqual(previousModelSelection, nextModelSelection);
           if (
             existing === undefined ||
             task.title !== previousTitle ||
             task.prompt !== previousPrompt ||
-            task.model !== previousModel ||
-            modelSelectionChanged
+            task.model !== previousModel
           ) {
             yield* emitProviderEvent({
               type: "app_thread.created",
@@ -5633,7 +5506,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 parentNodeId: nodeId,
                 activeProviderThreadId: null,
                 providerInstanceId: context.input.modelSelection.instanceId,
-                modelSelection: nextModelSelection ?? {
+                modelSelection: {
                   ...context.input.modelSelection,
                   model: task.model ?? context.input.modelSelection.model,
                 },
@@ -5846,10 +5719,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const event of parseSessionUpdateEvent(notification).events) {
             if (event._tag !== "ToolCallUpdated") continue;
             const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-            const subagentUpdate =
-              owner === undefined
-                ? extractSubagentUpdate(toolCall)
-                : yield* extractTurnSubagentUpdate(owner, toolCall);
+            const subagentUpdate = extractSubagentUpdate(toolCall);
             if (subagentUpdate === undefined) {
               yield* projectSubagentTool(
                 subagent,
@@ -6668,7 +6538,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // Monitor TaskOutput resembles subagent hydration; do not invent a subagent.
           const subagentUpdate = hydratedRegisteredMonitor
             ? undefined
-            : yield* extractTurnSubagentUpdate(context, toolCall);
+            : extractSubagentUpdate(toolCall);
           if (subagentUpdate !== undefined) {
             const existingSubagent =
               context.subagents.get(subagentUpdate.nativeTaskId) ??
@@ -9077,7 +8947,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             for (const event of parseSessionUpdateEvent(notification).events) {
               if (event._tag !== "ToolCallUpdated") continue;
               const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-              const subagentUpdate = yield* extractTurnSubagentUpdate(context, toolCall);
+              const subagentUpdate = extractSubagentUpdate(toolCall);
               if (
                 subagentUpdate === undefined ||
                 !acpSubagentStatusIsTerminal(subagentUpdate.status)
@@ -10230,10 +10100,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           flavor.forkFromTurn?.supported(started.initializeResult) === true,
           steersWithPrompt,
         );
-        const activationMethod = AcpSessionRuntime.sessionActivationMethod(
-          started.initializeResult.agentCapabilities,
-          resumeMethod,
-        );
+        const canLoadSession = started.initializeResult.agentCapabilities?.loadSession === true;
+        const canResumeSession =
+          started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
         const supportsImagePrompts = acpSupportsImagePrompts({
           flavorSupportsImagePrompts: flavor.supportsImagePrompts,
           negotiatedImage:
@@ -10255,16 +10124,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
           const activated = yield* Effect.gen(function* () {
-            if (activationMethod === undefined) {
+            if (!canLoadSession && !canResumeSession) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
                 detail: `ACP driver cannot load or resume session ${sessionId}`,
               });
             }
             yield* reportStartupPhase("resume");
-            return activationMethod === "load"
-              ? yield* runtime.loadSession(sessionId, activationOptions)
-              : yield* runtime.resumeSession(sessionId, activationOptions);
+            return canResumeSession && (flavor.preferResumeSession === true || !canLoadSession)
+              ? yield* runtime.resumeSession(sessionId, activationOptions)
+              : yield* runtime.loadSession(sessionId, activationOptions);
           }).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
             Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
@@ -10317,10 +10186,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             error._tag === "AcpRequestError" && error.code === -32602
               ? new AcpModelSelectionError({ model: modelSelection.model, cause: error })
               : error;
-          lastAppliedModel = undefined;
-          const recordAppliedModel = (applied: string) => {
-            lastAppliedModel = applied;
-            return Ref.update(activeSessionSetup, (setup) => {
+          const recordAppliedModel = (applied: string) =>
+            Ref.update(activeSessionSetup, (setup) => {
               const models = setup?.sessionSetupResult.models;
               if (setup === null || models == null || models.currentModelId === applied) {
                 return setup;
@@ -10333,7 +10200,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 },
               };
             });
-          };
           // Returns false when the live catalog does not offer the model yet.
           const applyCatalogModel = Effect.fnUntraced(function* () {
             // Stored catalog choices can expire; explicitly configured custom IDs
@@ -11458,7 +11324,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
           yield* Ref.set(activeSelection, null);
-          lastAppliedModel = undefined;
           yield* Ref.set(activeInteractionMode, null);
           // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
           yield* Ref.set(promptInstructionStates, new Map());
@@ -12697,7 +12562,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           get providerSession() {
             return providerSession;
           },
-          canResumeAfterRestart: activationMethod !== undefined,
+          canResumeAfterRestart: canLoadSession || canResumeSession,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined
             ? {}

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite and lstat read and repair the native session log.
+// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite and lstat read the native session log.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -15,9 +15,6 @@ import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityPro
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
-// CORTEX_STEP_STATUS_RUNNING and CORTEX_STEP_STATUS_CANCELED in the native trajectory.
-const RUNNING_STEP_STATUS = 2;
-const CANCELED_STEP_STATUS = 6;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
 // CORTEX_STEP_STATUS_DONE.
@@ -99,30 +96,23 @@ class AntigravitySessionLogError extends Schema.TaggedError<AntigravitySessionLo
 
 const sessionLogError = (cause: unknown) => new AntigravitySessionLogError({ cause });
 
-const withSteps = <A>(
-  file: string,
-  options: NodeSqlite.DatabaseSyncOptions,
-  use: (database: NodeSqlite.DatabaseSync) => A,
-) =>
+const readSteps = <A>(file: string, read: (database: NodeSqlite.DatabaseSync) => A) =>
   Effect.try({
     try: () => {
-      const database = new NodeSqlite.DatabaseSync(file, options);
+      const database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
       try {
         database.exec("PRAGMA busy_timeout = 100");
         const hasSteps =
           database
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
             .get() !== undefined;
-        return hasSteps ? use(database) : undefined;
+        return hasSteps ? read(database) : undefined;
       } finally {
         database.close();
       }
     },
     catch: sessionLogError,
   });
-
-const readSteps = <A>(file: string, read: (database: NodeSqlite.DatabaseSync) => A) =>
-  withSteps(file, { readOnly: true }, read);
 
 const lastStepIndex = (database: NodeSqlite.DatabaseSync) => {
   const index = database.prepare("SELECT max(idx) AS idx FROM steps").get()?.idx;
@@ -300,28 +290,6 @@ function turnFailure(
 
 const conversationSegments = ["antigravity-acp", "conversations"];
 
-const resolveSessionDatabase = (profileDirectory: string, segments: ReadonlyArray<string>) =>
-  Effect.tryPromise({
-    try: async () => {
-      const root = await antigravityProfileRoot(profileDirectory);
-      if (root === undefined) return { kind: "absent" as const };
-      if ((await antigravityManagedPath(root, conversationSegments, "directory")) === undefined) {
-        return { kind: "absent" as const };
-      }
-      const database = await antigravityManagedPath(root, segments, "file");
-      // A path that exists but fails the proof is a link or other foreign entry.
-      if (database === undefined) {
-        const present = await NodeFSP.lstat(NodePath.join(root, ...segments)).then(
-          () => true,
-          () => false,
-        );
-        return present ? { kind: "foreign" as const } : { kind: "missing" as const, root };
-      }
-      return { kind: "file" as const, root, path: database.path, identity: database.info };
-    },
-    catch: sessionLogError,
-  }).pipe(Effect.orElseSucceed(() => ({ kind: "absent" as const })));
-
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
   options?: { readonly retired?: boolean },
@@ -352,34 +320,51 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
-  const resolved = yield* resolveSessionDatabase(profileDirectory, segments);
-  if (resolved.kind === "absent" || resolved.kind === "foreign") {
+  const before = yield* Effect.tryPromise({
+    try: async () => {
+      const root = await antigravityProfileRoot(profileDirectory);
+      if (root === undefined) return undefined;
+      if ((await antigravityManagedPath(root, conversationSegments, "directory")) === undefined) {
+        return undefined;
+      }
+      const database = await antigravityManagedPath(root, segments, "file");
+      // A path that exists but fails the proof is a link or other foreign entry.
+      if (database === undefined) {
+        const present = await NodeFSP.lstat(NodePath.join(root, ...segments)).then(
+          () => true,
+          () => false,
+        );
+        return present ? undefined : { root, identity: undefined, startIndex: -1 };
+      }
+      return { root, identity: database.info, startIndex: undefined };
+    },
+    catch: sessionLogError,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  if (before === undefined) {
     yield* Effect.logWarning("The Antigravity session log is not this session's own file.");
     return typedOnly;
   }
   const startIndex =
-    resolved.kind === "missing"
-      ? -1
-      : yield* readSteps(resolved.path, lastStepIndex).pipe(
-          Effect.map((index) => index ?? -1),
-          Effect.orElseSucceed(() => undefined),
-        );
+    before.startIndex ??
+    (yield* readSteps(NodePath.join(before.root, ...segments), lastStepIndex).pipe(
+      Effect.map((index) => index ?? -1),
+      Effect.orElseSucceed(() => undefined),
+    ));
   if (startIndex === undefined) {
     yield* Effect.logWarning("Could not read the Antigravity session log before the prompt.");
     return typedOnly;
   }
-  const beforeIdentity = resolved.kind === "file" ? resolved.identity : undefined;
   // A turn baseline from an earlier copy of this session's log has no bearing on this one.
   const turnBaseline = turnStart === undefined ? undefined : promptBaselines.get(turnStart);
   const turnStartIndex =
     turnBaseline !== undefined &&
-    turnBaseline.root === resolved.root &&
+    turnBaseline.root === before.root &&
     turnBaseline.sessionId === sessionId &&
     turnBaseline.startIndex <= startIndex &&
     (turnBaseline.identity === undefined ||
-      (beforeIdentity !== undefined &&
-        turnBaseline.identity.dev === beforeIdentity.dev &&
-        turnBaseline.identity.ino === beforeIdentity.ino))
+      (before.identity !== undefined &&
+        turnBaseline.identity.dev === before.identity.dev &&
+        turnBaseline.identity.ino === before.identity.ino))
       ? turnBaseline.startIndex
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
@@ -388,13 +373,13 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
-      try: () => antigravityManagedPath(resolved.root, segments, "file"),
+      try: () => antigravityManagedPath(before.root, segments, "file"),
       catch: sessionLogError,
     }).pipe(Effect.orElseSucceed(() => undefined));
     const sameFile =
       after !== undefined &&
-      (beforeIdentity === undefined ||
-        (after.info.dev === beforeIdentity.dev && after.info.ino === beforeIdentity.ino));
+      (before.identity === undefined ||
+        (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
     const step = sameFile
       ? yield* readSteps(after.path, lastStepAfter(startIndex, turnStartIndex)).pipe(
           Effect.tapError(() =>
@@ -416,37 +401,10 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     return finished ? ("completed" as const) : failure;
   });
   promptBaselines.set(check, {
-    root: resolved.root,
+    root: before.root,
     sessionId,
-    identity: beforeIdentity,
+    identity: before.identity,
     startIndex,
   });
   return check;
-});
-
-/**
- * Abrupt harness exits leave non-daemon background steps at `RUNNING (2)`, which makes
- * reopened trajectories stop in `STATE_WAITING_FOR_TASKS` and hang `session/prompt`.
- */
-export const cancelStaleAntigravityRunningSteps = Effect.fn(
-  "AntigravityTurnOutcome.cancelStaleRunningSteps",
-)(function* (profileDirectory: string, sessionId: string) {
-  if (!NATIVE_SESSION_ID.test(sessionId)) return;
-  const segments = [...conversationSegments, `${sessionId}.db`];
-  const resolved = yield* resolveSessionDatabase(profileDirectory, segments);
-  if (resolved.kind === "foreign") {
-    yield* Effect.logWarning("The Antigravity session log is not this session's own file.");
-    return;
-  }
-  if (resolved.kind !== "file") return;
-  yield* withSteps(resolved.path, {}, (database) => {
-    database
-      .prepare("UPDATE steps SET status = ? WHERE status = ?")
-      .run(CANCELED_STEP_STATUS, RUNNING_STEP_STATUS);
-  }).pipe(
-    Effect.tapError(() =>
-      Effect.logWarning("Could not clear stale running steps in the Antigravity session log."),
-    ),
-    Effect.ignore,
-  );
 });
