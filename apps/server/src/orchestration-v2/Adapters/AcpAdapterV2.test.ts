@@ -4853,6 +4853,90 @@ describe("AcpAdapterV2", () => {
   );
 
   // The session manager releases an idle runtime after 2 minutes only when it can restore it.
+  it.live(
+    "loads the persisted ACP session during startup without creating a throwaway session",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+        const instanceId = ProviderInstanceId.make("acp-test-eager-resume");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              protocolEvents,
+            }),
+          },
+          selfInvocation,
+        });
+        const threadId = ThreadId.make("thread-acp-eager-resume");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-eager-resume"),
+          modelSelection,
+          runtimePolicy,
+          initialNativeThreadId: "persisted-session",
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        assert.equal(providerThread.nativeThreadRef?.nativeId, "persisted-session");
+        assert.isNull(providerThread.nativeMetadata);
+        const startupMethods = yield* pollProtocolMethods(protocolEvents);
+        assert.include(startupMethods, "session/resume");
+        assert.notInclude(startupMethods, "session/new");
+        const loaded = yield* runtime.readThreadSnapshot({ providerThread });
+        assert.deepEqual(
+          loaded.messages.map((message) => `${message.role}:${message.text}`),
+          ["user:replay"],
+        );
+
+        yield* runtime.resumeThread({ providerThread, modelSelection, runtimePolicy });
+        assert.notInclude(yield* pollProtocolMethods(protocolEvents), "session/resume");
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal: 1,
+          }),
+        );
+        const terminal = Array.from(
+          yield* runtime.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          ),
+        ).find((event) => event.type === "turn.terminal");
+        assert.equal(
+          terminal?.providerTurnId,
+          idAllocator.derive.providerTurn({
+            driver: ACP_TEST_DRIVER,
+            nativeTurnId: "persisted-session:turn:1",
+          }),
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  // The session manager releases an idle runtime after 2 minutes only when it can restore it.
   it.live.each([
     { restore: "session/load", agentCapabilities: { loadSession: true }, canResume: true },
     { restore: "nothing", agentCapabilities: {}, canResume: false },

@@ -196,15 +196,6 @@ export const ProviderAdapterV2Event = Schema.Union([
     itemId: TurnItemId,
     chunk: Schema.String,
   }),
-  /**
-   * Never persisted: the provider stopped streaming this thread, so a run
-   * still subscribed for its late children can end.
-   */
-  Schema.Struct({
-    type: Schema.Literal("provider_thread.unloaded"),
-    driver: ProviderDriverKind,
-    providerThreadId: ProviderThreadId,
-  }),
   /** Unpersisted predicted next prompt; arrives after the run's root terminal. */
   Schema.Struct({
     type: Schema.Literal("prompt_suggestion.updated"),
@@ -621,21 +612,11 @@ export interface ProviderAdapterV2TurnInput {
     /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
     readonly updatedAt?: string;
   }>;
-  /**
-   * Reads a provider-native child of this thread saved by an earlier session,
-   * so activity it resumes after a restart keeps the child's original identity.
-   */
-  readonly readSubagentThread?: (
-    childThreadId: ThreadId,
-  ) => Effect.Effect<ProviderAdapterV2SubagentThread | null>;
-}
-
-export interface ProviderAdapterV2SubagentThread {
-  readonly subagent: OrchestrationV2Subagent;
-  readonly childThread: OrchestrationV2AppThread;
-  readonly providerThread: OrchestrationV2ProviderThread;
-  readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>;
-  readonly latestProviderTurnOrdinal: number;
+  /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
+  readonly readLatestProviderTurnOrdinal?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+  }) => Effect.Effect<number>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<
@@ -827,13 +808,6 @@ export interface ProviderAdapterV2SessionRuntime {
    * must keep Waiting.
    */
   readonly backgroundTasksEndWithProcess?: true;
-  /**
-   * Set when the provider can resume a saved child after the turn that resumed
-   * it ended, so a completed run keeps an idle subscription for that child
-   * until a newer root turn on its thread, the provider unloads the thread
-   * (`provider_thread.unloaded`), or the session ends.
-   */
-  readonly resumesChildrenAfterRootTurn?: true;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,
