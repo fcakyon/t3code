@@ -66,13 +66,11 @@ export const ANTIGRAVITY_SUBAGENT_BATCH_TITLE = "Antigravity subagent batch";
 export interface AntigravityChildLaunch {
   readonly role: string;
   readonly prompt: string;
-  readonly model?: string;
 }
 
 const LaunchEntrySchema = Schema.Struct({
   Role: Schema.String,
   Prompt: Schema.String,
-  Model: Schema.optionalKey(Schema.Unknown),
 });
 
 const SwarmAddInput = Schema.Struct({
@@ -139,14 +137,7 @@ export function antigravitySubagentLaunches(
   const classic = Option.getOrUndefined(
     Option.map(decodeLaunchInput(input), (decoded) => {
       const entries = "Subagents" in decoded ? decoded.Subagents : [decoded];
-      return entries.map((entry) => {
-        const model = typeof entry.Model === "string" ? entry.Model.trim() : "";
-        return {
-          role: entry.Role,
-          prompt: entry.Prompt,
-          ...(model ? { model } : {}),
-        };
-      });
+      return entries.map((entry) => ({ role: entry.Role, prompt: entry.Prompt }));
     }),
   );
   return classic ?? swarmAddLaunches(input);

@@ -264,7 +264,7 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       }),
   );
 
-  it.effect("parses plugin preferences with a UTF-8 BOM and null enabled fields", () =>
+  it.effect("parses plugin preferences with null enabled fields", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -290,15 +290,7 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
           typeof contents === "string" ? contents : JSON.stringify(contents),
         );
 
-      yield* writePreferences(`\uFEFF${JSON.stringify({ plugins: { off: { enabled: false } } })}`);
-      assert.deepEqual(yield* names(), ["ok"]);
-
       yield* writePreferences({ plugins: { ok: { enabled: null }, off: { enabled: false } } });
-      assert.deepEqual(yield* names(), ["ok"]);
-
-      yield* writePreferences(
-        `\uFEFF${JSON.stringify({ plugins: { ok: { enabled: null }, off: { enabled: false } } })}`,
-      );
       assert.deepEqual(yield* names(), ["ok"]);
 
       yield* writePreferences({ plugins: null });

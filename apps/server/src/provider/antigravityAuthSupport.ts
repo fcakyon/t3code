@@ -497,14 +497,13 @@ const syncAntigravityProfilePermissions = Effect.fn("syncAntigravityProfilePermi
     readonly cliPermissions: unknown;
   }) {
     const userPermissionGrants = yield* readAntigravityBoundedFile(input.userConfigPath).pipe(
-      Effect.flatMap((raw) => {
-        const trimmed = raw?.replace(/^\uFEFF/, "") ?? "";
-        return trimmed.trim().length === 0
+      Effect.flatMap((raw) =>
+        raw === undefined || raw.trim().length === 0
           ? Effect.undefined
-          : decodeProfileConfig(trimmed).pipe(
+          : decodeProfileConfig(raw).pipe(
               Effect.map((config) => config.userSettings?.globalPermissionGrants),
-            );
-      }),
+            ),
+      ),
       Effect.catch((error) =>
         Effect.logWarning(
           "Antigravity user config.json could not be read. Ignoring its global permissions.",
@@ -516,10 +515,7 @@ const syncAntigravityProfilePermissions = Effect.fn("syncAntigravityProfilePermi
       ),
     );
     const merged = mergeAntigravityPermissionGrants(input.cliPermissions, userPermissionGrants);
-    const raw = (yield* readAntigravityBoundedFile(input.profileConfigPath))?.replace(
-      /^\uFEFF/,
-      "",
-    );
+    const raw = yield* readAntigravityBoundedFile(input.profileConfigPath);
     if (raw === undefined && merged === undefined) return;
     const config = yield* decodeProfileConfig(
       raw === undefined || raw.trim().length === 0 ? "{}" : raw,
@@ -567,7 +563,7 @@ const syncAntigravityProfilePermissions = Effect.fn("syncAntigravityProfilePermi
 /** agy reads plugin overrides only from the profile's config.json, and an explicit profile value wins. */
 const enableAntigravityProfilePlugins = Effect.fn("enableAntigravityProfilePlugins")(
   function* (configPath: string, names: ReadonlyArray<string>) {
-    const raw = (yield* readAntigravityBoundedFile(configPath))?.replace(/^\uFEFF/, "");
+    const raw = yield* readAntigravityBoundedFile(configPath);
     const config = yield* decodeProfileConfig(
       raw === undefined || raw.trim().length === 0 ? "{}" : raw,
     );
@@ -870,10 +866,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     const machine = reuseMachineProfile
       ? yield* fs.readFileString(path.join(machineProfile, "settings.json")).pipe(
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
-          Effect.map((raw) => {
-            const trimmed = raw.replace(/^\uFEFF/, "");
-            return trimmed.trim().length === 0 ? "{}" : trimmed;
-          }),
+          Effect.map((raw) => (raw.trim().length === 0 ? "{}" : raw)),
           Effect.flatMap(decodeMachineProfileSettings),
         )
       : undefined;

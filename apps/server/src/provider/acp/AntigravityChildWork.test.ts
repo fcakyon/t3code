@@ -626,25 +626,6 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
-  it("extracts optional Model from flat and batched invoke_subagent inputs", () => {
-    expect(
-      antigravitySubagentLaunches({
-        Role: LAUNCH.role,
-        Prompt: LAUNCH.prompt,
-        Model: "flash",
-      }),
-    ).toEqual([{ ...LAUNCH, model: "flash" }]);
-
-    expect(
-      antigravitySubagentLaunches({
-        Subagents: [
-          { Role: "Deep Reviewer", Prompt: "Review diff", Model: "pro" },
-          { Role: LAUNCH.role, Prompt: LAUNCH.prompt },
-        ],
-      }),
-    ).toEqual([{ role: "Deep Reviewer", prompt: "Review diff", model: "pro" }, LAUNCH]);
-  });
-
   it.effect(
     "keeps tracking detached children and unread wakes past 256 inbox messages and 64 killed records",
     () =>
