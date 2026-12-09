@@ -29,6 +29,10 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 
 - fix: Preserve Codex's configured `workspace-write` sandbox in Auto and Auto-accept-edits, and cache the last successful `config/read` per session `cwd` against transient failures ([#13987](https://github.com/pingdotgg/t3code/issues/13987), [PR #35449](https://github.com/pingdotgg/t3code/pull/35449)).
 
+## GitHub
+
+- fix: Use the active GitHub CLI credential without a named-account lookup when no account is selected, so a locked Linux keyring does not block pull requests or issues ([#51981](https://github.com/pingdotgg/t3code/issues/51981)).
+
 ## Usage, MCP & other providers
 
 - feat: Share native provider usage pace with Stream Deck, expose non-Fable weekly usage windows to agents, and open selected metrics from desktop `/usage` deep links ([`f96aad41f0`](https://github.com/fcakyon/t3code/commit/f96aad41f0), [`84b933553c`](https://github.com/fcakyon/t3code/commit/84b933553c), [`abeb40096f`](https://github.com/fcakyon/t3code/commit/abeb40096f)).

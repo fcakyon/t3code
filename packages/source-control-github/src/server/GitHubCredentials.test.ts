@@ -5,9 +5,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { HttpClient } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
 
-import { DEFAULT_SERVER_SETTINGS, SecretProviderId, SecretProviderKind } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  SecretProviderId,
+  SecretProviderKind,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -33,30 +37,28 @@ function harness(
   hosts: Record<string, { readonly account?: string; readonly enabled?: boolean }> = {},
   signedOut: ReadonlyArray<string> = [],
   tokens: Record<string, string> = {},
-  activeLogin: string | null = "personal",
 ) {
   const calls: Array<ReadonlyArray<string>> = [];
   const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       calls.push(input.args);
+      // The active login is discoverable even while its keyring entry is locked.
       if (input.args[0] === "config") {
-        return {
-          exitCode: ChildProcessSpawner.ExitCode(0),
-          stdout: activeLogin === null ? "" : `${activeLogin}\n`,
-          stderr: "",
-          stdoutTruncated: false,
-          stderrTruncated: false,
-        };
+        return TestSourceControlHost.processOutput("personal\n");
       }
-      const user = input.args[input.args.indexOf("--user") + 1];
-      if (input.args.includes("--user") && user !== undefined && signedOut.includes(user)) {
-        return {
-          exitCode: ChildProcessSpawner.ExitCode(0),
-          stdout: "",
-          stderr: "",
-          stdoutTruncated: false,
-          stderrTruncated: false,
-        };
+      const userFlag = input.args.indexOf("--user");
+      const user = userFlag < 0 ? undefined : input.args[userFlag + 1];
+      // The active token is in gh's config, but a named request waits on the locked keyring.
+      if (user === "personal") {
+        return yield* new VcsProcessTimeoutError({
+          operation: input.operation,
+          command: input.command,
+          cwd: input.cwd,
+          timeoutMs: 10_000,
+        });
+      }
+      if (user !== undefined && signedOut.includes(user)) {
+        return TestSourceControlHost.processOutput("");
       }
       // gh hands the enterprise variables to every host but github.com.
       const fromEnterpriseEnv = input.args.includes("github.com")
@@ -65,26 +67,9 @@ function harness(
             (name) =>
               (input.env !== undefined && name in input.env ? input.env : process.env)[name],
           ).find(Boolean);
-      if (fromEnterpriseEnv !== undefined) {
-        return {
-          exitCode: ChildProcessSpawner.ExitCode(0),
-          stdout: `${fromEnterpriseEnv}\n`,
-          stderr: "",
-          stdoutTruncated: false,
-          stderrTruncated: false,
-        };
-      }
-      return {
-        exitCode: ChildProcessSpawner.ExitCode(0),
-        // The active login's token is the one gh hands over when no login is named.
-        stdout:
-          !input.args.includes("--user") || user === activeLogin
-            ? "active-token\n"
-            : `token-for-${user}\n`,
-        stderr: "",
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      };
+      const token =
+        fromEnterpriseEnv ?? (user === undefined ? "active-token" : `token-for-${user}`);
+      return TestSourceControlHost.processOutput(`${token}\n`);
     });
   const layer = GitHubCredentials.layer.pipe(
     Layer.provideMerge(
@@ -127,17 +112,16 @@ describe("GitHubCredentials", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("picks up a changed account on the next request without a restart", () => {
-    const { layer, calls } = harness();
+  it.effect("uses the active token when the keyring is locked", () => {
+    const { layer } = harness();
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
       const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
       const active = yield* credentials.get("github.com");
       expect(Redacted.value(active.token)).toBe("active-token");
-      // gh names its active login, so an error can say whose token was refused.
-      expect(active.account).toBe("personal");
+      expect(active.account).toBeUndefined();
       expect(GitHubCredentials.credentialAccessHint(active)).toContain(
-        "the gh account personal for github.com",
+        "the active gh account for github.com",
       );
 
       yield* settings.update({
@@ -161,40 +145,18 @@ describe("GitHubCredentials", () => {
 
       yield* settings.update({ sourceControlHosts: { github: { hosts: {} } } });
       expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
-      expect(calls).toHaveLength(3);
     }).pipe(Effect.provide(layer));
   });
 
   it.effect("falls back to the active login when the pinned one is no longer signed in", () => {
-    const { layer, calls } = harness({ "github.com": { account: "gone" } }, ["gone"]);
+    const { layer } = harness({ "github.com": { account: "gone" } }, ["gone"]);
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
       const credential = yield* credentials.get("github.com");
       expect(Redacted.value(credential.token)).toBe("active-token");
-      // The active login served the token, so the pinned one must not be reported as used.
-      expect(credential.account).toBe("personal");
-      expect(calls).toEqual([
-        ["auth", "token", "--hostname", "github.com", "--user", "gone"],
-        ["config", "get", "user", "--host", "github.com"],
-        ["auth", "token", "--hostname", "github.com", "--user", "personal"],
-      ]);
+      expect(credential.account).toBeUndefined();
     }).pipe(Effect.provide(layer));
   });
-
-  it.effect.each(["active-token", "ghp_0123456789abcdefghijklmnopqrstuvwxyz"])(
-    "hands over the token without a name when gh answers %s for its active login",
-    (answer) => {
-      const { layer } = harness({}, [], {}, answer);
-      return Effect.gen(function* () {
-        const credentials = yield* GitHubCredentials.GitHubCredentials;
-        const credential = yield* credentials.get("github.com");
-        expect(credential.account).toBeUndefined();
-        expect(GitHubCredentials.credentialAccessHint(credential)).toContain(
-          "the active gh account for github.com",
-        );
-      }).pipe(Effect.provide(layer));
-    },
-  );
 
   it.effect("uses a token saved in Settings before GH_TOKEN and gh", () => {
     vi.stubEnv("GH_TOKEN", "env-token");

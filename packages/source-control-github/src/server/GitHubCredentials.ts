@@ -41,7 +41,7 @@ export interface GitHubCredential {
   readonly host: string;
   readonly token: Redacted.Redacted<string>;
   readonly source: GitHubCredentialSource;
-  /** The gh login the token belongs to, when gh named it. */
+  /** The gh login named in Settings, when that login supplied the token. */
   readonly account?: string;
   readonly fingerprint: string;
 }
@@ -54,9 +54,6 @@ const SETTINGS = "Settings → Source control & issues";
  */
 export const ACCESS_HINT_STAKES =
   "Until then T3 Code's own features stay broken for this repository, even if gh in a shell works, so the user needs to know.";
-
-/** A GitHub login, with the underscore enterprise-managed ones carry. Tokens are longer. */
-const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
 /**
  * Which credential a refused request carried and how to change it, for errors an agent or user
@@ -210,6 +207,7 @@ export const make = Effect.gen(function* () {
           "token",
           "--hostname",
           host,
+          // Naming an account makes gh check the OS keyring before its config.
           ...(account === undefined ? [] : ["--user", account]),
         ],
         cwd: workingDirectory,
@@ -242,46 +240,8 @@ export const make = Effect.gen(function* () {
           (token) => token !== "",
           () => new GitHubNotSignedInError({ host, ...(account === undefined ? {} : { account }) }),
         ),
+        Effect.map((token) => ({ token, account })),
       );
-
-  /** The login gh uses for `host` when none is asked for, read from its config without a request. */
-  const activeAccount = (host: string) =>
-    process
-      .run({
-        operation: "GitHubCredentials.activeAccount",
-        command: "gh",
-        args: ["config", "get", "user", "--host", host],
-        cwd: workingDirectory,
-        env: { GH_DEBUG: "", GH_PROMPT_DISABLED: "1" },
-        timeoutMs: 3_000,
-        concurrency: GH_PROCESS_CONCURRENCY,
-      })
-      .pipe(
-        Effect.map((output) => output.stdout.trim()),
-        // Only an error names it, so a gh that cannot say leaves the credential usable.
-        Effect.orElseSucceed(() => ""),
-      );
-
-  const unnamed = (host: string) =>
-    fromGh(host, undefined).pipe(
-      Effect.map((token) => ({ token, account: undefined as string | undefined })),
-    );
-
-  /**
-   * The active login, then that login's token by name, so the name in an error is the token's
-   * own. Nothing that is the token or does not read as a login is kept as a name.
-   */
-  const fromActive = (host: string) =>
-    activeAccount(host).pipe(
-      Effect.flatMap((login) =>
-        LOGIN.test(login)
-          ? fromGh(host, login).pipe(
-              Effect.map((token) => ({ token, account: login === token ? undefined : login })),
-              Effect.catchTags({ GitHubNotSignedInError: () => unnamed(host) }),
-            )
-          : unnamed(host),
-      ),
-    );
 
   const readSettings = (settings: ServerSettings) =>
     readSourceControlHostSettings(
@@ -318,10 +278,9 @@ export const make = Effect.gen(function* () {
       fromEnv !== null
         ? { token: fromEnv, account: undefined }
         : choice === undefined
-          ? yield* fromActive(host)
+          ? yield* fromGh(host, undefined)
           : yield* fromGh(host, choice).pipe(
-              Effect.map((token) => ({ token, account: choice as string | undefined })),
-              Effect.catchTags({ GitHubNotSignedInError: () => fromActive(host) }),
+              Effect.catchTags({ GitHubNotSignedInError: () => fromGh(host, undefined) }),
             );
     return {
       host,
