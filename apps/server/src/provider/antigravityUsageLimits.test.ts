@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { ANTIGRAVITY_SIGN_IN_FILE } from "./antigravityAuthSupport.ts";
 import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
 // Recorded from `agy usage --json` 1.5.22 (descriptions trimmed).
@@ -60,6 +61,8 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly legacyMachineSignIn?: string;
+  readonly profileInUse?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -68,7 +71,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   if (input.signedIn !== false) {
     yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), { recursive: true });
     yield* fs.writeFileString(
-      path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
+      path.join(profileDirectory, "antigravity-acp", ANTIGRAVITY_SIGN_IN_FILE),
       '{"id_token_email":"account@example.com"}',
     );
   }
@@ -84,6 +87,17 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
       version: input.version === undefined ? "1.5.22" : input.version,
     }),
   });
+  if (input.legacyMachineSignIn !== undefined) {
+    const userHome = path.join(root, "machine-home");
+    const cliDirectory = path.join(userHome, ".gemini", "antigravity-cli");
+    yield* fs.makeDirectory(cliDirectory, { recursive: true });
+    yield* fs.writeFileString(
+      path.join(cliDirectory, ANTIGRAVITY_SIGN_IN_FILE),
+      input.legacyMachineSignIn,
+    );
+    if (input.profileInUse) yield* usage.useProfile;
+    yield* usage.adoptMachineSignIn(userHome);
+  }
   return yield* usage.probe;
 });
 
@@ -145,6 +159,33 @@ describe("Antigravity usage limits", () => {
         expect(result.usageLimits.windows).toHaveLength(3);
         expect(result).toMatchObject({ email: undefined });
       }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      { emptyHomeHasSignIn: false, profileInUse: false, email: "machine@example.com" },
+      { emptyHomeHasSignIn: true, profileInUse: false, email: undefined },
+      { emptyHomeHasSignIn: false, profileInUse: true, email: undefined },
+    ])(
+      "imports a legacy Mac sign-in only when its file supplies the quota",
+      ({ emptyHomeHasSignIn, profileInUse, email }) =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const result = yield* probeWith({
+            signedIn: false,
+            legacyMachineSignIn: '{"id_token_email":"machine@example.com"}',
+            profileInUse,
+            script: [
+              ...(emptyHomeHasSignIn
+                ? []
+                : [
+                    `[ "$HOME" = ${USER_HOME} ] || test -f "$HOME/.gemini/antigravity-cli/${ANTIGRAVITY_SIGN_IN_FILE}" || { echo 'Error: Please sign in.' >&2; exit 1; }`,
+                  ]),
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          expect(result).toMatchObject({ email });
+          expect(result.usageLimits.windows).toHaveLength(3);
+        }).pipe(Effect.scoped),
     );
 
     it.effect("groups Gemini 5-hour and weekly ahead of Claude and GPT windows", () =>

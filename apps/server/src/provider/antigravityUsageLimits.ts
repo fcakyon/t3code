@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -26,8 +27,10 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
+  ANTIGRAVITY_SIGN_IN_FILE,
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
+  seedAntigravitySignIn,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
 
@@ -136,13 +139,21 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* HostProcess.Platform,
     input.environment,
   );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
+  const tokenPath = path.join(acpDirectory, ANTIGRAVITY_SIGN_IN_FILE);
   const usageHome = path.join(input.profileDirectory, "usage-home");
   const usageTokenPath = path.join(
     usageHome,
     ".gemini",
     "antigravity-cli",
-    "antigravity-oauth-token",
+    ANTIGRAVITY_SIGN_IN_FILE,
+  );
+  const profileImport = yield* Semaphore.make(1);
+  let profileInUse = false;
+  const useProfile = profileImport.withPermit(
+    Effect.sync(() => {
+      profileInUse = true;
+    }),
   );
 
   const readLimits = Effect.fn("AntigravityUsageProbe.readLimits")(function* (
@@ -206,6 +217,47 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     );
   });
 
+  const stageToken = Effect.fn("AntigravityUsageProbe.stageToken")(function* (token: string) {
+    yield* fs.writeFileString(usageTokenPath, token, { mode: 0o600 });
+    yield* fs.chmod(usageTokenPath, 0o600);
+  });
+
+  const adoptMachineSignIn = Effect.fn("AntigravityUsageProbe.adoptMachineSignIn")(
+    function* (userHome: string) {
+      if (profileInUse || (yield* fs.exists(tokenPath))) return;
+      const token = yield* fs
+        .readFileString(path.join(userHome, ".gemini", "antigravity-cli", ANTIGRAVITY_SIGN_IN_FILE))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (token === undefined || !Option.getOrUndefined(decodeSignIn(token))?.id_token_email)
+        return;
+      yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
+      yield* fs.remove(usageTokenPath, { force: true });
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      // A successful read from the empty home means agy can reach a separate sign-in.
+      const empty = yield* readLimits(checkedAt, usageHome).pipe(Effect.scoped);
+      if (empty.unavailable?.message !== SIGN_IN_MESSAGE) return;
+      yield* stageToken(token);
+      const fromFile = yield* readLimits(checkedAt, usageHome).pipe(Effect.scoped);
+      if (fromFile.windows.length > 0) {
+        yield* profileImport.withPermit(
+          Effect.suspend(() =>
+            profileInUse
+              ? Effect.void
+              : fs
+                  .readFileString(usageTokenPath)
+                  .pipe(
+                    Effect.flatMap((verifiedToken) =>
+                      seedAntigravitySignIn(acpDirectory, verifiedToken),
+                    ),
+                  ),
+          ),
+        );
+      }
+    },
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, path),
+  );
+
   const probe = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
@@ -231,8 +283,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
     if (token !== undefined) {
       // Copy each time so the read follows the instance's current sign-in.
-      yield* fs.writeFileString(usageTokenPath, token, { mode: 0o600 });
-      yield* fs.chmod(usageTokenPath, 0o600);
+      yield* stageToken(token);
     }
     const signIn = token === undefined ? Option.none() : decodeSignIn(token);
     const email = Option.isSome(signIn) ? signIn.value.id_token_email : undefined;
@@ -251,6 +302,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   });
 
   return {
+    adoptMachineSignIn,
+    useProfile,
     probe: probe.pipe(
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) => ({

@@ -604,6 +604,16 @@ export const AntigravityDriver: ProviderDriver<
         }),
       );
 
+    const usage = yield* makeAntigravityUsageProbe({
+      profileDirectory,
+      authMethod: auth.authMethod,
+      environment: processEnvironment,
+      executable: installation.acquire(settings.binaryPath, processEnvironment),
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
@@ -625,6 +635,7 @@ export const AntigravityDriver: ProviderDriver<
           detail: authConfigIssue,
         });
       }
+      yield* usage.useProfile;
       const candidateRoots = [
         ...new Set([cwd, ...(extraRoots ?? [])].filter((dir) => dir.trim().length > 0)),
       ];
@@ -1103,16 +1114,20 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
-    const usage = yield* makeAntigravityUsageProbe({
-      profileDirectory,
-      authMethod: auth.authMethod,
-      environment: processEnvironment,
-      executable: installation.acquire(settings.binaryPath, processEnvironment),
-    }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    const adoptLegacySignIn =
+      hostPlatform === "darwin" &&
+      instanceId === "antigravity" &&
+      auth.authMethod === "oauth-personal" &&
+      rememberedMetadata &&
+      cachedStatus?.auth.status === "authenticated" &&
+      !cachedStatus.auth.email &&
+      cachedStatus.usageLimits?.windows.length
+        ? yield* Effect.cached(
+            usage
+              .adoptMachineSignIn(userHome)
+              .pipe(Effect.timeout("15 seconds"), Effect.ignore({ log: true })),
+          )
+        : Effect.void;
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
@@ -1148,7 +1163,7 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
-      probeUsage: usage.probe,
+      probeUsage: adoptLegacySignIn.pipe(Effect.andThen(usage.probe)),
       usageAccess,
       clearUsage: usage.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },

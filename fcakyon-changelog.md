@@ -17,7 +17,7 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 - fix: Allow read-only Antigravity requests without prompting in Auto ([#40127](https://github.com/pingdotgg/t3code/issues/40127)).
 - fix: Place running `edit_file` previews (`Target` and `Replacement`) and use whole-file diffs for final line numbers ([#39051](https://github.com/pingdotgg/t3code/issues/39051), [PR #39073](https://github.com/pingdotgg/t3code/pull/39073)).
 - feat: Show running Antigravity background commands in a Thread Details section and clear it on exit or Stop ([`e8a84f972e`](https://github.com/fcakyon/t3code/commit/e8a84f972e), [`f58a00e58b`](https://github.com/fcakyon/t3code/commit/f58a00e58b), upstream declined [#39898](https://github.com/pingdotgg/t3code/issues/39898)).
-- feat: Deduplicate the same Antigravity Google account across servers, refresh usage limits without an ACP handshake, and omit rolling resets on full buckets.
+- feat: Deduplicate the same Antigravity Google account across servers, including eligible existing Mac installs with a verified machine sign-in file. Refresh limits without an ACP handshake and omit rolling resets on full buckets.
 
 ## Approvals & UI
 

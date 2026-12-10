@@ -33,6 +33,25 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
   "Sign in to Antigravity in Settings before you continue.";
+export const ANTIGRAVITY_SIGN_IN_FILE = "antigravity-oauth-token";
+
+export const seedAntigravitySignIn = Effect.fn("seedAntigravitySignIn")(function* (
+  acpDirectory: string,
+  token: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.makeDirectory(acpDirectory, { recursive: true, mode: 0o700 });
+  const staging = yield* fs.makeTempDirectoryScoped({
+    directory: acpDirectory,
+    prefix: ".machine-login-",
+  });
+  const stagedToken = path.join(staging, ANTIGRAVITY_SIGN_IN_FILE);
+  yield* fs.writeFileString(stagedToken, token, { mode: 0o600 });
+  yield* fs
+    .link(stagedToken, path.join(acpDirectory, ANTIGRAVITY_SIGN_IN_FILE))
+    .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+}, Effect.scoped);
 
 const maxAuthorizationUrlLength = 16_384;
 const maxBrowserHelperLineLength =
@@ -876,22 +895,11 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       : undefined;
     cliPermissions = machine?.permissions;
     if (reuseMachineProfile && stored === undefined) {
-      const tokenName = "antigravity-oauth-token";
       const token = yield* fs
-        .readFile(path.join(machineProfile, tokenName))
+        .readFileString(path.join(machineProfile, ANTIGRAVITY_SIGN_IN_FILE))
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
       if (token !== undefined) {
-        yield* Effect.gen(function* () {
-          const staging = yield* fs.makeTempDirectoryScoped({
-            directory: acpDirectory,
-            prefix: ".machine-login-",
-          });
-          const stagedToken = path.join(staging, tokenName);
-          yield* fs.writeFile(stagedToken, token, { mode: 0o600 });
-          yield* fs
-            .link(stagedToken, path.join(acpDirectory, tokenName))
-            .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
-        }).pipe(Effect.scoped);
+        yield* seedAntigravitySignIn(acpDirectory, token);
       }
     }
     yield* writeFileStringAtomically({
