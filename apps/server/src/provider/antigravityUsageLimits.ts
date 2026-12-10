@@ -145,7 +145,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     "antigravity-oauth-token",
   );
 
-  const readLimits = Effect.fn("AntigravityUsageProbe.readLimits")(function* (checkedAt: string) {
+  const readLimits = Effect.fn("AntigravityUsageProbe.readLimits")(function* (
+    checkedAt: string,
+    home: string | undefined,
+  ) {
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
@@ -157,7 +160,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    const env = antigravityUsageEnvironment(input.environment, usageHome, caBundlePath);
+    const env = antigravityUsageEnvironment(input.environment, home, caBundlePath);
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env,
     });
@@ -214,21 +217,30 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
     if (token === undefined) {
       yield* fs.remove(usageTokenPath, { force: true });
-      return {
-        usageLimits: makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        }),
-      };
+      // Gemini Enterprise buckets omit the shared quota pool.
+      if (input.authMethod !== "oauth-personal") {
+        return {
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: SIGN_IN_MESSAGE,
+          }),
+        };
+      }
     }
-    // Copy each time so the read follows the instance's current sign-in, not an older account.
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    yield* fs.writeFileString(usageTokenPath, token, { mode: 0o600 });
-    yield* fs.chmod(usageTokenPath, 0o600);
-    const signIn = decodeSignIn(token);
+    if (token !== undefined) {
+      // Copy each time so the read follows the instance's current sign-in.
+      yield* fs.writeFileString(usageTokenPath, token, { mode: 0o600 });
+      yield* fs.chmod(usageTokenPath, 0o600);
+    }
+    const signIn = token === undefined ? Option.none() : decodeSignIn(token);
     const email = Option.isSome(signIn) ? signIn.value.id_token_email : undefined;
-    const usageLimits = yield* readLimits(checkedAt).pipe(
+    // Without a profile token, agy uses the sign-in it stores, including the macOS Keychain.
+    const usageLimits = yield* readLimits(
+      checkedAt,
+      token === undefined ? undefined : usageHome,
+    ).pipe(
       Effect.scoped,
       Effect.timeout("30 seconds"),
       Effect.orElseSucceed(() =>
