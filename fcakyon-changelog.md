@@ -6,7 +6,7 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 
 - feat: Dispatch-only nightly builds on OpenShip Actions (`akyon-5090-ci` and `m5max`), `fcakyon/t3code` update feeds, and unsigned macOS `.zip` update swap in `ElectronUpdater` ([`2f3beb5f72`](https://github.com/fcakyon/t3code/commit/2f3beb5f72), [`aa3e7435e4`](https://github.com/fcakyon/t3code/commit/aa3e7435e4)).
 - docs: Remove the root `CLAUDE.md` shim.
-- test: Keep the directory-watcher fixture portable because Windows rejects renaming onto an existing directory ([upstream PR #52149](https://github.com/pingdotgg/t3code/pull/52149)).
+- test: Move the old directory aside before creating its replacement in the directory-watcher fixture so it runs on Windows ([upstream PR #52149](https://github.com/pingdotgg/t3code/pull/52149)).
 
 ## Antigravity
 
