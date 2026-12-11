@@ -190,6 +190,27 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       }),
   );
 
+  it.effect("keeps a skill whose plain description contains ': ', as agy does", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const input = yield* makeWorkspace();
+      const skillPath = yield* writeSkill(
+        path.join(input.cwd, ".agents", "skills", "demo"),
+        "---\nname: demo\ndescription: First sentence. Second part: detail after colon.\n---\n\nSkill body.\n",
+      );
+
+      assert.deepEqual(yield* discoverAntigravitySkills(input), [
+        {
+          name: "demo",
+          description: "First sentence. Second part: detail after colon.",
+          path: skillPath,
+          scope: "project",
+          enabled: true,
+        },
+      ]);
+    }),
+  );
+
   it.effect("skips an oversized profile config.json when no plugins are installed", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

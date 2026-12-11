@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient } from "effect/http";
 
 import {
@@ -155,6 +156,22 @@ describe("GitHubCredentials", () => {
       const credential = yield* credentials.get("github.com");
       expect(Redacted.value(credential.token)).toBe("active-token");
       expect(credential.account).toBeUndefined();
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("remembers a gh that timed out, so the next readers do not each wait on it", () => {
+    const { layer, calls } = harness({ "github.com": { account: "personal" } });
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      for (let i = 0; i < 3; i++) {
+        const error = yield* Effect.flip(credentials.get("github.com"));
+        expect(error._tag).toBe("GitHubCliTimeoutError");
+      }
+      expect(calls).toHaveLength(1);
+
+      yield* TestClock.adjust("10 seconds");
+      yield* Effect.flip(credentials.get("github.com"));
+      expect(calls).toHaveLength(2);
     }).pipe(Effect.provide(layer));
   });
 
