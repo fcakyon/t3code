@@ -16,7 +16,7 @@ Active fork-only features, fixes, and release infrastructure on `nightly` (relat
 - fix: Link enabled global plugins from `~/.gemini/config/plugins` into each profile, accept `null` plugin preferences in `config.json` for discovery and MCP startup, and guard text generation when plugin hooks or MCP servers are configured ([#28116](https://github.com/pingdotgg/t3code/issues/28116), [PR #39082](https://github.com/pingdotgg/t3code/pull/39082), [PR #44785](https://github.com/pingdotgg/t3code/pull/44785)).
 - fix: Allow read-only Antigravity requests without prompting in Auto ([#40127](https://github.com/pingdotgg/t3code/issues/40127)).
 - fix: Place running `edit_file` previews (`Target` and `Replacement`) and use whole-file diffs for final line numbers ([#39051](https://github.com/pingdotgg/t3code/issues/39051), [PR #39073](https://github.com/pingdotgg/t3code/pull/39073)).
-- feat: Show running Antigravity background commands in a Thread Details section and clear it on exit or Stop ([`e8a84f972e`](https://github.com/fcakyon/t3code/commit/e8a84f972e), [`f58a00e58b`](https://github.com/fcakyon/t3code/commit/f58a00e58b), upstream declined [#39898](https://github.com/pingdotgg/t3code/issues/39898)).
+- feat: Show native Antigravity background commands in Thread Details, including commands reported only in the conversation database ([`e8a84f972e`](https://github.com/fcakyon/t3code/commit/e8a84f972e), [`f58a00e58b`](https://github.com/fcakyon/t3code/commit/f58a00e58b), upstream declined [#39898](https://github.com/pingdotgg/t3code/issues/39898)).
 - fix: Seed eligible existing Mac profiles from a verified machine sign-in file. Refresh Antigravity limits without an ACP handshake and omit rolling resets on full buckets.
 
 ## Approvals & UI
