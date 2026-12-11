@@ -38,17 +38,6 @@ interface ProviderSnapshotState {
   readonly published: boolean;
 }
 
-function withUsageLimits(
-  snapshot: ServerProvider,
-  usageLimits: ServerProvider["usageLimits"],
-): ServerProvider {
-  if (snapshot.usageLimits === usageLimits) {
-    return snapshot;
-  }
-  const { usageLimits: _previous, ...rest } = snapshot;
-  return usageLimits ? { ...rest, usageLimits } : rest;
-}
-
 // A probe cannot know the latest version, so until enrichment looks it up again, keep the last
 // answer for the same installed version. Otherwise known updates blink out on every recheck.
 function keepKnownLatestVersion(previous: ServerProvider, probed: ServerProvider): ServerProvider {
@@ -104,6 +93,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly initialSnapshot: (settings: Settings) => Effect.Effect<ServerProvider>;
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
   readonly checkUsageLimits?: Effect.Effect<UsageLimitsProbeResult>;
+  readonly usageAccessControlsAuthEmail?: boolean;
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly invalidateUsageCache?: Effect.Effect<void>;
@@ -133,6 +123,18 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   ServerSettingsError,
   Scope.Scope | ProviderHost.ProviderHost
 > {
+  const withUsageLimits = (
+    snapshot: ServerProvider,
+    usageLimits: ServerProvider["usageLimits"],
+  ): ServerProvider => {
+    const auth =
+      input.usageAccessControlsAuthEmail && usageLimits?.needsUsageAccess && snapshot.auth.email
+        ? { ...snapshot.auth, email: undefined }
+        : snapshot.auth;
+    if (snapshot.usageLimits === usageLimits && snapshot.auth === auth) return snapshot;
+    const { usageLimits: _previous, ...rest } = snapshot;
+    return { ...rest, auth, ...(usageLimits === undefined ? {} : { usageLimits }) };
+  };
   const host = yield* ProviderHost.ProviderHost;
   const refreshSemaphore = yield* Semaphore.make(1);
   const usageRefreshSemaphore = yield* Semaphore.make(1);
@@ -439,13 +441,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         const relabel =
           (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&
           label !== auth.label;
-        if (usageLimits === state.snapshot.usageLimits && !relabel) {
-          return [null, state] as const;
-        }
         const snapshot = withUsageLimits(
           relabel ? { ...state.snapshot, auth: { ...auth, label } } : state.snapshot,
           usageLimits,
         );
+        if (snapshot === state.snapshot) return [null, state] as const;
         return [
           state.published ? snapshot : null,
           {

@@ -1,6 +1,5 @@
 import {
   ProviderDriverKind,
-  TrimmedNonEmptyString,
   type AntigravitySettings,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
@@ -64,10 +63,12 @@ const UsageOutput = Schema.Struct({
   }),
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
-
-const decodeSignIn = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(TrimmedNonEmptyString) })),
+const decodeTokenEmail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
 );
+
+const tokenEmail = (token: string) =>
+  Option.getOrUndefined(decodeTokenEmail(token))?.id_token_email?.trim() || undefined;
 
 const WINDOWS: Record<
   string,
@@ -228,8 +229,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       const token = yield* fs
         .readFileString(path.join(userHome, ".gemini", "antigravity-cli", ANTIGRAVITY_SIGN_IN_FILE))
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
-      if (token === undefined || !Option.getOrUndefined(decodeSignIn(token))?.id_token_email)
-        return;
+      if (token === undefined || !tokenEmail(token)) return;
       yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
       yield* fs.remove(usageTokenPath, { force: true });
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -285,8 +285,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       // Copy each time so the read follows the instance's current sign-in.
       yield* stageToken(token);
     }
-    const signIn = token === undefined ? Option.none() : decodeSignIn(token);
-    const email = Option.isSome(signIn) ? signIn.value.id_token_email : undefined;
+    const email = token === undefined ? undefined : tokenEmail(token);
     // Without a profile token, agy uses the sign-in it stores, including the macOS Keychain.
     const usageLimits = yield* readLimits(
       checkedAt,
@@ -315,6 +314,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         })),
       ),
     ),
+    // Only the address is decoded, so the same account merges across machines and instances.
+    accountEmail:
+      input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
+        ? fs.readFileString(tokenPath).pipe(
+            Effect.map(tokenEmail),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : Effect.undefined,
     // Sign-out removes the copied credential with the instance's own.
     clear: fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
   };

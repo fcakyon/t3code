@@ -142,6 +142,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly safe?: boolean;
     readonly probeUsage?: Effect.Effect<{ usageLimits: ServerProviderUsageLimits; email?: string }>;
     readonly usageAccess?: Effect.Effect<boolean>;
+    readonly readAccountEmail?: Effect.Effect<string>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -160,6 +161,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
       usageAccess: options.usageAccess ?? Effect.succeed(true),
+      ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -960,15 +962,19 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         );
         const harness = yield* makeHarness({
           usageAccess: Effect.sync(() => allowed),
+          readAccountEmail: Effect.succeed("person@example.com"),
           probeUsage: Ref.update(reads, (count) => count + 1).pipe(
             Effect.andThen(Ref.get(usage)),
             Effect.flatten,
-            Effect.map((usageLimits) => ({ usageLimits })),
+            Effect.map((usageLimits) => ({ usageLimits, email: "person@example.com" })),
           ),
         });
         const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
-        expect((yield* published)?.usageLimits).toEqual(limits(10));
+        expect(yield* published).toMatchObject({
+          auth: { email: "person@example.com" },
+          usageLimits: limits(10),
+        });
 
         // Past the throttle, a health check starts a read that is still running at revocation.
         yield* TestClock.adjust("5 minutes");
@@ -994,7 +1000,9 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         const refreshUsage = harness.provider.snapshot.refreshUsage!;
         // Forked and fresh, as the registry runs it when the permission changes.
         yield* refreshUsage({ fresh: true }).pipe(Effect.forkChild);
-        expect((yield* denied)?.usageLimits?.windows).toEqual([]);
+        const deniedSnapshot = yield* denied;
+        expect(deniedSnapshot?.usageLimits?.windows).toEqual([]);
+        expect(deniedSnapshot?.auth.email).toBeUndefined();
         // Neither the read nor the check from before the revocation can restore limits.
         yield* Deferred.succeed(readResult, limits(20));
         yield* Deferred.succeed(hungCheck, initializeResult);
