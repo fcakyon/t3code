@@ -31,7 +31,7 @@ import {
   parseClaudeWorkflowRunHandles,
 } from "./claudeWorkflowProgress.ts";
 import {
-  claudeAutoMemoryRestores,
+  createClaudeAutoMemoryRestoreCollector,
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 
@@ -5319,10 +5319,7 @@ function claudeToolResultEntriesFromMessage(message: SDKMessage): ReadonlyArray<
   readonly output: ClaudeNativeToolOutput;
 }> {
   const assistantResults = claudeToolResultBlocksFromAssistantMessage(message).map(
-    (toolResult) => ({
-      toolResult,
-      output: claudeNativeToolOutputFromToolResult(toolResult),
-    }),
+    (toolResult) => ({ toolResult, output: claudeNativeToolOutputFromToolResult(toolResult) }),
   );
   const userResults = claudeToolResultBlocksFromUserMessage(message);
   const structuredOutput =
@@ -14966,20 +14963,24 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const transcriptPath = yield* locateClaudeTranscript(input.nativeThreadId);
             if (transcriptPath === undefined) return;
             const projectsDir = yield* claudeProjectsDir;
-            const restores = claudeAutoMemoryRestores({
-              transcriptLines: (yield* fileSystem.readFileString(transcriptPath)).split("\n"),
+            const collector = createClaudeAutoMemoryRestoreCollector((filePath) => {
+              const relative = path.relative(projectsDir, path.resolve(filePath));
+              const [project, folder, ...rest] = relative.split(path.sep);
+              return (
+                !path.isAbsolute(relative) &&
+                project !== ".." &&
+                folder === "memory" &&
+                rest.length > 0
+              );
+            });
+            yield* fileSystem.stream(transcriptPath).pipe(
+              Stream.decodeText(),
+              Stream.splitLines,
+              Stream.runForEach((line) => Effect.sync(() => collector.push(line))),
+            );
+            const restores = collector.resolve({
               headUuid: yield* getNativeConversationHeadId(input.providerThread),
               cursorUuid: input.cursorUuid,
-              isMemoryPath: (filePath) => {
-                const relative = path.relative(projectsDir, path.resolve(filePath));
-                const [project, folder, ...rest] = relative.split(path.sep);
-                return (
-                  !path.isAbsolute(relative) &&
-                  project !== ".." &&
-                  folder === "memory" &&
-                  rest.length > 0
-                );
-              },
             });
             for (const restore of restores) {
               const current = yield* fileSystem
@@ -15204,10 +15205,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (keepsWork) {
                 yield* Effect.logWarning(
                   "orchestration-v2.claude-stale-process-kept-for-background-work",
-                  {
-                    threadId: turnInput.threadId,
-                    nativeThreadId,
-                  },
+                  { threadId: turnInput.threadId, nativeThreadId },
                 );
               } else {
                 replaceStaleProcess = true;

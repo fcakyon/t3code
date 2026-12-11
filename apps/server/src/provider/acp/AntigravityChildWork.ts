@@ -71,11 +71,7 @@ export interface AntigravityChildLaunch {
   readonly prompt: string;
 }
 
-const LaunchEntrySchema = Schema.Struct({
-  Role: Schema.String,
-  Prompt: Schema.String,
-});
-
+const LaunchInput = Schema.Struct({ Role: Schema.String, Prompt: Schema.String });
 const SwarmAddInput = Schema.Struct({
   action: Schema.String,
   name: Schema.optional(Schema.String),
@@ -84,13 +80,9 @@ const SwarmAddInput = Schema.Struct({
   n: Schema.optional(Schema.Number),
   tasks: Schema.optional(Schema.Array(Schema.String)),
 });
+// agy 1.5 launches one child per call with a flat input; earlier releases send a batch.
 const decodeLaunchInput = Schema.decodeUnknownOption(
-  Schema.Union([
-    Schema.Struct({
-      Subagents: Schema.NonEmptyArray(LaunchEntrySchema),
-    }),
-    LaunchEntrySchema,
-  ]),
+  Schema.Union([Schema.Struct({ Subagents: Schema.NonEmptyArray(LaunchInput) }), LaunchInput]),
 );
 const decodeSwarmAddInput = Schema.decodeUnknownOption(SwarmAddInput);
 
@@ -138,10 +130,12 @@ export function antigravitySubagentLaunches(
   input: unknown,
 ): ReadonlyArray<AntigravityChildLaunch> | undefined {
   const classic = Option.getOrUndefined(
-    Option.map(decodeLaunchInput(input), (decoded) => {
-      const entries = "Subagents" in decoded ? decoded.Subagents : [decoded];
-      return entries.map((entry) => ({ role: entry.Role, prompt: entry.Prompt }));
-    }),
+    Option.map(decodeLaunchInput(input), (decoded) =>
+      ("Subagents" in decoded ? decoded.Subagents : [decoded]).map((entry) => ({
+        role: entry.Role,
+        prompt: entry.Prompt,
+      })),
+    ),
   );
   return classic ?? swarmAddLaunches(input);
 }
@@ -776,6 +770,8 @@ export function transcriptToSubagentEntries(
     readonly childPrefix?: string | undefined;
     readonly childLabel?: string | undefined;
     readonly finalize?: boolean | undefined;
+    /** `contents` is a tail whose earlier steps were cut off. */
+    readonly truncated?: boolean | undefined;
   },
 ): ReadonlyArray<AcpSubagentTranscriptEntry> {
   const steps = contents.split("\n").flatMap((line) => {
@@ -787,12 +783,18 @@ export function transcriptToSubagentEntries(
   const finalize = options.finalize === true;
   const launchPrompt = options.prompt.trim();
   const entries: Array<AcpSubagentTranscriptEntry> = [];
+  let headCutOff = options.truncated === true;
 
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index]!;
     const createdAt = parseTranscriptTimestamp(step.created_at);
 
     if (step.type === "CHECKPOINT") continue;
+
+    // Results at the head of a tail belong to a planner step that was cut off, so a failed one
+    // is that step's failed tool call and not an error of its own.
+    if (headCutOff && !NON_TOOL_RESULT_STEP_TYPES.has(step.type)) continue;
+    headCutOff = false;
 
     if (step.type === "SYSTEM_MESSAGE") {
       if (
@@ -1150,6 +1152,7 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
             childPrefix: `${child.conversationId}:`,
             childLabel: multiChild ? launch?.role || child.conversationId : undefined,
             finalize: input.finalize,
+            truncated: raw.truncated,
           }).map((entry) => ({ ...entry, childKey: child.conversationId }));
           return { entries, model: latestPlannerModel(raw.contents) };
         }),
