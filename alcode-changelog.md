@@ -25,7 +25,6 @@ Upstream provides device linking, remote access, webhooks and push notifications
 - fix: Show the navy AlCode mark on the loading screen of every channel, inlined in [`index.html`](./apps/web/index.html) in place of the channel's touch icon.
 - docs: Remove the root `CLAUDE.md` shim.
 - test: Keep the default Akyon relay out of browser tests that mount the app without the Connect sign-in provider.
-- test: Move the old directory aside before renaming its replacement into place so the directory-watcher fixture works on Windows. [Upstream #52149](https://github.com/pingdotgg/t3code/pull/52149) renames the replacement over the existing directory.
 
 ## Antigravity
 
@@ -65,6 +64,5 @@ Upstream provides device linking, remote access, webhooks and push notifications
 - feat: Add MCP servers from a `t3code://mcp/install` or `https://alcode.akyonlabs.com/mcp/install` link on web, desktop and both mobile clients. The link opens [Settings → Tools](./docs/user/tools.md#add-a-server-from-a-link) with the name, URL and optional client ID filled in. Mobile asks where to install when several environments are configured. Nothing is saved until the user presses **Add server**.
 - fix: Keep [usage events and agent feedback](./docs/user/telemetry.md) local unless the operator configures both an analytics host and key.
 - feat: Show [Kalan](https://github.com/fcakyon/kalan) browser-session API balances below the existing limits on desktop and both mobile clients, report active `apiCredits` in `t3 usage limits`, pace annual Antigravity benefits on their monthly grant cycle, forward `--refresh` on unscoped limits-only manual refreshes, and expose them in `UsageLimitSources.current`. Show a renewal countdown only when Kalan reports one.
-- fix: Strip the trailing runtime block when an attachment follows the wrapped ACP prompt during replay. [Upstream #60470](https://github.com/pingdotgg/t3code/pull/60470) handles plain follow-ups.
 - feat: Share native provider usage pace with clients, expose non-Fable weekly usage windows to agents, refresh stale delegation capability data, and open selected metrics from desktop `/usage` deep links ([`f96aad41f0`](https://github.com/fcakyon/alcode/commit/f96aad41f0), [`84b933553c`](https://github.com/fcakyon/alcode/commit/84b933553c), [`abeb40096f`](https://github.com/fcakyon/alcode/commit/abeb40096f)).
 - fix: Let Auto threads on Auto-capable providers pass HTML paths to `html_preview` and `html_render`, and hide OpenCode Auto while it lacks automatic review ([#37077](https://github.com/pingdotgg/t3code/issues/37077), [#11458](https://github.com/pingdotgg/t3code/issues/11458), [`7beaec6580`](https://github.com/fcakyon/alcode/commit/7beaec6580)).
