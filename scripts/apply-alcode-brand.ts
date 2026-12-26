@@ -71,22 +71,28 @@ const HOST = /(?<![\w.-])app(\\?)\.t3\\?\.codes\b/g;
 
 const KEPT = new RegExp(`(${KEPT_PHRASES.map((phrase) => phrase.source).join("|")})`);
 
-/** Rebrands English prose and source code. */
-const brandText = (text: string) =>
+const applyStandalone = (text: string, includeStandalone: boolean) =>
+  includeStandalone ? text.replace(ALONE, "AlCode") : text;
+
+const brandProduct = (part: string) =>
+  part
+    // `\n` in source code ends in a word character, so `\b` alone misses the name after it.
+    .replace(/(?:\b|(?<=\\n))T3(?:[\s-]|%20)+Code\b/g, "AlCode")
+    .replace(/\bt3-code-wrapped-/g, "alcode-wrapped-")
+    .replace(/(?:\b|(?<=\\n))T3(?=[\s-]+Connect\b)/g, "AlCode")
+    .replace(/\bT3 CONNECT\b/g, "ALCODE CONNECT")
+    // The logo draws "Al" beside a separate "Code".
+    .replace(/(?<=(?:aria-l|accessibilityL)abel=")T3(?=")/g, "Al")
+    .replace("<strong>T3</strong> Code", "<strong>Al</strong>Code");
+
+/** Rebrands English text and source code. Pass `false` for minified JS to skip standalone `T3`. */
+const brandText = (text: string, includeStandalone = true) =>
   text
     .split(KEPT)
     .map((part, index) =>
       index % 2 === 1
         ? part
-        : part
-            // `\n` in source code ends in a word character, so `\b` alone misses the name after it.
-            .replace(/(?:\b|(?<=\\n))T3(?:[\s-]|%20)+Code\b/g, "AlCode")
-            .replace(/(?:\b|(?<=\\n))T3(?=[\s-]+Connect\b)/g, "AlCode")
-            .replace(/\bT3 CONNECT\b/g, "ALCODE CONNECT")
-            // The logo draws "Al" beside a separate "Code".
-            .replace(/(?<=(?:aria-l|accessibilityL)abel=")T3(?=")/g, "Al")
-            .replace("<strong>T3</strong> Code", "<strong>Al</strong>Code")
-            .replace(ALONE, "AlCode")
+        : applyStandalone(brandProduct(part), includeStandalone)
             .replace(/(?:\b|(?<=\\n))([Aa])(?=\s+AlCode\b)/g, "$1n")
             .replace(HOST, "alcode$1.akyonlabs$1.com")
             .replace("[AlCode](https://t3.codes)", "[AlCode](https://github.com/fcakyon/alcode)"),
@@ -159,42 +165,94 @@ function brandedKeys(english: Catalog) {
   return keys;
 }
 
+const WRAPPED_BUNDLE_PATH = "apps/mobile/src/features/wrapped/wrappedWebBundle.generated.json";
+
 const readCatalog = (path: string): Catalog => JSON.parse(NodeFS.readFileSync(path, "utf8"));
+
+const mergedCatalog = (directory: string, own: string, file: string): Catalog => ({
+  ...readCatalog(NodePath.join(directory, file)),
+  ...(NodeFS.existsSync(own) ? readCatalog(NodePath.join(own, file)) : {}),
+});
+
+interface CatalogBranding {
+  readonly keys: Map<string, string>;
+  readonly keptKeys: Set<string>;
+}
+
+function catalogBranding(english: Catalog): CatalogBranding {
+  const keys = brandedKeys(english);
+  // English text that keeps upstream's name keeps it in every language.
+  const keptKeys = new Set(
+    Object.keys(english).filter(
+      (key) => !keys.has(key) && /\bT3\b/.test(JSON.stringify(english[key])),
+    ),
+  );
+  return { keys, keptKeys };
+}
+
+const brandCatalogEntries = (
+  catalog: Catalog,
+  branding: CatalogBranding,
+  brand: (text: string) => string,
+): Catalog =>
+  Object.fromEntries(
+    Object.entries(catalog).map(([key, message]) => [
+      branding.keys.get(key) ?? key,
+      branding.keptKeys.has(key) ? message : mapStrings(message, brand),
+    ]),
+  );
 
 /** Merges a client's own AlCode strings into its upstream catalogs and rebrands them. */
 function brandCatalogs(directory: string) {
   const own = NodePath.join(directory, "../alcode");
-  const merged = (file: string): Catalog => ({
-    ...readCatalog(NodePath.join(directory, file)),
-    ...(NodeFS.existsSync(own) ? readCatalog(NodePath.join(own, file)) : {}),
-  });
-  const english = merged("en.json");
-  const keys = brandedKeys(english);
-  // English text that keeps upstream's name keeps it in every language.
-  const keepsName = (key: string) => !keys.has(key) && /\bT3\b/.test(JSON.stringify(english[key]));
+  const english =
+    directory === webTranslationsDir && webEnglish
+      ? webEnglish
+      : mergedCatalog(directory, own, "en.json");
+  const branding =
+    directory === webTranslationsDir && webBranding ? webBranding : catalogBranding(english);
   for (const file of NodeFS.readdirSync(directory)) {
     const brand = file === "en.json" ? brandText : brandTranslation;
-    const catalog = Object.entries(merged(file)).map(([key, message]) => [
-      keys.get(key) ?? key,
-      keepsName(key) ? message : mapStrings(message, brand),
-    ]);
-    NodeFS.writeFileSync(
-      NodePath.join(directory, file),
-      `${JSON.stringify(Object.fromEntries(catalog), null, 2)}\n`,
-    );
+    const source = file === "en.json" ? english : mergedCatalog(directory, own, file);
+    const catalog = brandCatalogEntries(source, branding, brand);
+    NodeFS.writeFileSync(NodePath.join(directory, file), `${JSON.stringify(catalog, null, 2)}\n`);
   }
   NodeFS.rmSync(own, { recursive: true, force: true });
 }
 
-function brandPath(root: string, path: string) {
+/** Rebrands the mobile Wrapped bundle while keeping its translation keys matched to the JS strings. */
+function brandWrappedBundle(absolute: string) {
+  if (!webBranding) {
+    throw new Error(`Missing web translation catalog required to brand ${WRAPPED_BUNDLE_PATH}`);
+  }
+  const bundle = JSON.parse(NodeFS.readFileSync(absolute, "utf8")) as {
+    readonly js: string;
+    readonly css: string;
+    readonly translations: Record<string, string>;
+  };
+  const translations = Object.fromEntries(
+    Object.entries(bundle.translations).map(([locale, raw]) => {
+      const catalog = JSON.parse(raw) as Catalog;
+      const brand = locale === "en" ? brandText : brandTranslation;
+      return [locale, JSON.stringify(brandCatalogEntries(catalog, webBranding, brand))];
+    }),
+  );
+  NodeFS.writeFileSync(
+    absolute,
+    `${JSON.stringify({ ...bundle, js: brandText(bundle.js, false), translations }, null, 2)}\n`,
+  );
+}
+
+function brandPath(rootDir: string, path: string) {
   if (SKIPPED.has(NodePath.posix.basename(path)) || SKIPPED.has(path) || KEPT_FILES.has(path))
     return;
-  const absolute = NodePath.join(root, path);
+  const absolute = NodePath.join(rootDir, path);
   const stats = NodeFS.lstatSync(absolute, { throwIfNoEntry: false });
   if (stats?.isDirectory()) {
     if (path.endsWith("/i18n/translations")) return brandCatalogs(absolute);
-    for (const name of NodeFS.readdirSync(absolute)) brandPath(root, `${path}/${name}`);
+    for (const name of NodeFS.readdirSync(absolute)) brandPath(rootDir, `${path}/${name}`);
   } else if (stats?.isFile()) {
+    if (path === WRAPPED_BUNDLE_PATH) return brandWrappedBundle(absolute);
     const bytes = NodeFS.readFileSync(absolute);
     if (bytes.includes(0)) return;
     const text = bytes.toString("utf8");
@@ -203,4 +261,10 @@ function brandPath(root: string, path: string) {
   }
 }
 
-for (const path of SHIPPED) brandPath(NodePath.join(import.meta.dirname, ".."), path);
+const root = NodePath.join(import.meta.dirname, "..");
+const webTranslationsDir = NodePath.join(root, "apps/web/src/i18n/translations");
+const webEnglish = NodeFS.existsSync(NodePath.join(webTranslationsDir, "en.json"))
+  ? mergedCatalog(webTranslationsDir, NodePath.join(webTranslationsDir, "../alcode"), "en.json")
+  : null;
+const webBranding = webEnglish ? catalogBranding(webEnglish) : null;
+for (const path of SHIPPED) brandPath(root, path);

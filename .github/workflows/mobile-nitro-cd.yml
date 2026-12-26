@@ -14,6 +14,7 @@ on:
       - apps/mobile/gt.config.json
       - apps/mobile/src/i18n/translations/**
       - apps/mobile/src/i18n/alcode/**
+      - apps/mobile/src/features/wrapped/wrappedWebBundle.generated.json
       - scripts/apply-alcode-brand.ts
       - apps/mobile/assets/**
       - apps/mobile/deps/**
